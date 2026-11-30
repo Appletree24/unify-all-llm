@@ -1,7 +1,8 @@
+import type { Framing } from '../../../src/bench/rework.js';
 import { HarnessPool } from '../../../src/core/harness-pool.js';
 import { answerMode } from '../../../src/core/routing.js';
-import { repoSchema, type Publication, type Repository } from '../../../src/bench/cases.js';
-import { draftCase, publish, runBench } from '../../../src/bench/workflow.js';
+import { repoSchema, type BenchCase, type Publication, type Repository } from '../../../src/bench/cases.js';
+import { draftCase, publish, retestDraft, runBench } from '../../../src/bench/workflow.js';
 import { lstatSync, mkdtempSync, realpathSync, renameSync, rmdirSync, statSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import { atomicWrite } from '../../../src/core/atomic-write.js';
@@ -550,8 +551,12 @@ export class Workspace {
     return { target, signal: this.benchAbort.signal, timeoutMs: timeoutMillis(this.cfg.timeoutSec ?? 600), project: this.cwd };
   }
 
-  benchDraft(id: string, target: string, note: string, repo?: Repository) {
-    return draftCase(this.cwd, id, this.benchModel(target), note, repo && repoSchema.parse(repo));
+  benchDraft(id: string, target: string, note: string, repo?: Repository, framing?: Framing, call?: string) {
+    return draftCase(this.cwd, id, this.benchModel(target), note, repo && repoSchema.parse(repo), framing, call);
+  }
+
+  benchRetest(id: string, data: BenchCase, judge?: string) {
+    return retestDraft(this.cwd, id, data, tid => this.benchModel(tid), judge ? this.benchModel(judge) : undefined, this.benchAbort.signal);
   }
 
   benchPublish(data: unknown, judge?: string, options?: Publication) {

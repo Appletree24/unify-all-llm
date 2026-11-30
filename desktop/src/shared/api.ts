@@ -1,4 +1,7 @@
 import type { BenchIndex, BenchCase, Candidate, Collection, Publication, Repository } from '../../../src/bench/cases.js';
+import type { Framing, ReworkItem } from '../../../src/bench/rework.js';
+import type { AttemptVerdict, DraftStudy } from '../../../src/bench/study.js';
+export type { Framing, ReworkItem, AttemptVerdict, DraftStudy };
 import type { BenchResult } from '../../../src/bench/workflow.js';
 export type { BenchIndex, BenchCase, Candidate, Collection, Publication, Repository, BenchResult };
 // The contract between the Electron main process and the renderer. Types only.
@@ -22,7 +25,7 @@ export type Feedback = NonNullable<Candidate['feedback']>;
 export type StagedMaterial = Omit<Material, 'file' | 'note'> & { id: string };
 export type MaterialSelection = { id: string; note: string };
 export interface Evidence {
-  question: string; answer: string; followUp: string; record: RunRecord;
+  question: string; answer: string; followUp: string; record: RunRecord; prior: { label: string; text: string }[];
 }
 export type CallRecord = RunRecord['calls'][number];
 
@@ -212,13 +215,17 @@ export interface UnifyApi {
   discardMaterial(cwd: string, id: string): Promise<void>;
   revealMaterial(cwd: string, turn: string, index: number): Promise<void>;
   captureBench(cwd: string, turn: string, call?: string, note?: string, feedback?: Feedback): Promise<Candidate>;
+  benchRework(cwd: string): Promise<ReworkItem[]>;
+  benchStudy(cwd: string, id: string): Promise<{ study?: DraftStudy; version: string }>;
+  benchRetest(cwd: string, id: string, data: BenchCase, judge?: string): Promise<DraftStudy>;
+  benchInterpret(cwd: string, id: string, attemptId: string, verdict: AttemptVerdict): Promise<DraftStudy>;
   benchIndex(cwd: string): Promise<BenchIndex>;
   benchSaveDraft(cwd: string, data: BenchCase, previous?: { id: string; data: BenchCase }): Promise<string>;
   benchSaveCollection(cwd: string, name: string, caseIds: string[], previous?: Collection): Promise<Collection>;
   benchDeleteCollection(cwd: string, previous: Collection): Promise<void>;
   benchDeleteEntry(cwd: string, kind: 'case' | 'draft' | 'candidate', id: string): Promise<void>;
   benchEvidence(cwd: string, id: string): Promise<Evidence>;
-  benchDraft(cwd: string, id: string, target: string, note: string, repo?: Repository): Promise<{ id: string; data: BenchCase }>;
+  benchDraft(cwd: string, id: string, target: string, note: string, repo?: Repository, framing?: Framing, call?: string): Promise<{ id: string; data: BenchCase }>;
   benchRead(cwd: string, id: string, published: boolean): Promise<BenchCase>;
   benchPublish(cwd: string, data: BenchCase, judge?: string, options?: Publication): Promise<string>;
   benchRun(cwd: string, ids: string[], targets: string[], judge?: string, collectionId?: string): Promise<BenchResult[]>;

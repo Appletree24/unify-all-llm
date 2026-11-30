@@ -472,7 +472,7 @@ function initialRecord(opts: CommonOptions, question: string, previous?: RunReco
   };
 }
 
-function recordedTarget(target: ModelTarget, saved?: TargetSnapshot): ModelTarget {
+export function recordedTarget(target: ModelTarget, saved?: TargetSnapshot): ModelTarget {
   if (!saved) return target;
   if (target.adapter.id !== saved.provider || !isDeepStrictEqual(target.adapter.configuration, saved.configuration)) {
     throw new Error(`目标 ${target.id} 的接入配置已改变，请重新发起协作`);

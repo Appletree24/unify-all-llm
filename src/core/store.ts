@@ -18,7 +18,7 @@ const capabilities = z.object({
   askPolicy: z.enum(['read-tools', 'sandbox-read-only', 'provider-plan', 'text-only', 'unrestricted-command']),
   exec: z.boolean(),
 });
-const targetSchema = z.object({ id: safeId, label: z.string(), provider: safeId, model: z.string().optional(), reasoningEffort: effortSchema.optional(), capabilities, configuration: customSchema.optional() });
+export const targetSchema = z.object({ id: safeId, label: z.string(), provider: safeId, model: z.string().optional(), reasoningEffort: effortSchema.optional(), capabilities, configuration: customSchema.optional() });
 const toolUseSchema = z.object({
   id: z.string().optional(), name: z.string(), detail: z.string().optional(),
   status: z.enum(TOOL_STATUSES).optional(), error: z.string().optional(),

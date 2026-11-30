@@ -306,3 +306,97 @@ test('editing a draft keeps its ID and the original scenario can still be used i
   assert.deepEqual(listBench(cwd).candidates, []);
   assert.equal(capture(cwd, 'turn').id, clue.id);
 });
+
+test('rework discovery selects the original answer before advisor revision and gives explicit feedback priority', async t => {
+  const { recentRework } = await import('../dist/bench/rework.js');
+  const { loadRun, saveRun } = await import('../dist/core/store.js');
+  const cwd = workspace(t);
+  record(cwd, 'a', '已有法务条件'); record(cwd, 'b', '人工改写'); record(cwd, 'c', '普通回答');
+  const run = loadRun(cwd, 'a');
+  const original = run.results[0], revised = { ...original, runId: 'revised', text: '修订后的回答' };
+  const target = { id: 'a', provider: 'a', label: 'A', capabilities: { askPolicy: 'text-only', exec: false } };
+  const input = { cwd, prompt: run.question, mode: 'ask', timeoutMs: 20 };
+  run.calls = [{ id: original.runId, scope: 'answer', input, target, result: original },
+    { id: revised.runId, scope: 'advisor-revision', input, target, result: revised }];
+  run.results = [revised];
+  run.advisor = { status: 'revised', claim: '已确认', reason: '待复核', finding: '仍待审批', evidence: ['原文'] };
+  saveRun(cwd, run);
+  assert.equal(recentRework(cwd)[0].call, original.runId);
+  assert.equal(existsSync(join(cwd, '.unify', 'bench')), false);
+  const annotated = capture(cwd, 'b', 'call', '', { kind: '改写', comment: '用户改写了答复' });
+  const picks = recentRework(cwd);
+  assert.deepEqual(picks.map(p => p.turn), ['b', 'a', 'c']);
+  assert.equal(picks[0].candidateId, annotated.id);
+  const selected = capture(cwd, picks[1].turn, picks[1].call, picks[1].reviewNote);
+  assert.equal(candidateEvidence(cwd, selected.id).answer, original.text);
+  assert.match(selected.note, /仍待审批/);
+  record(cwd, 'd', '你漏掉了法务条件', 'c');
+  const inferred = recentRework(cwd).find(p => p.turn === 'c');
+  assert.match(inferred.reason, /待你确认/);
+  assert.equal(inferred.reviewNote, '你漏掉了法务条件');
+});
+
+test('guided drafts separate later conditions from evidence and keep independent replay history per source and version', async t => {
+  const { loadRun, saveRun } = await import('../dist/core/store.js');
+  const { getDraft, saveDraft, deleteEntry } = await import('../dist/bench/cases.js');
+  const { readStudy, interpretAttempt } = await import('../dist/bench/study.js');
+  const { retestDraft } = await import('../dist/bench/workflow.js');
+  const cwd = workspace(t);
+  record(cwd, 'a', 'Billing statement: duplicate orders must be counted once');
+  const run = loadRun(cwd, 'a');
+  run.targets = [{ id: 'a', provider: 'a', model: 'original-model', reasoningEffort: 'high', label: 'A', capabilities: { askPolicy: 'text-only', exec: false } }];
+  saveRun(cwd, run);
+  const candidate = capture(cwd, 'a', 'call', 'PRIVATE-CORRECTION');
+  const prompts = [];
+  const author = model('author', req => {
+    prompts.push(req.prompt);
+    return JSON.stringify(prompts.length % 2 ? task : review);
+  });
+  const generate = frame => draftCase(cwd, candidate.id, author, undefined, undefined, frame);
+  await assert.rejects(generate({ kind: 'original', quote: 'PRIVATE-CORRECTION' }), /逐字/);
+  assert.equal(prompts.length, 0);
+  const draft = await generate({ kind: 'original', quote: 'duplicate orders' });
+  const scenario = await generate({ kind: 'scenario', condition: 'NEW-PUBLIC-CONDITION' });
+  assert.doesNotMatch(prompts[0], /PRIVATE-CORRECTION|WRONG-ORIGINAL/);
+  assert.match(prompts[1], /PRIVATE-CORRECTION/);
+  assert.match(prompts[2], /NEW-PUBLIC-CONDITION/);
+  assert.doesNotMatch(prompts[2], /PRIVATE-CORRECTION|WRONG-ORIGINAL/);
+  assert.notEqual(scenario.id, draft.id);
+  const seen = [];
+  const getSolver = id => {
+    const m = model(id, req => {
+      seen.push(req.cwd);
+      assert.equal(req.model, 'original-model');
+      assert.equal(req.reasoningEffort, 'high');
+      assert.doesNotMatch(req.prompt, /PRIVATE-CORRECTION|WRONG-ORIGINAL/);
+      return negative;
+    });
+    m.target.model = 'changed-model';
+    return m;
+  };
+  const [first, second] = await Promise.all([1, 2].map(() => retestDraft(cwd, draft.id, draft.data, getSolver)));
+  const study = readStudy(cwd, draft.id);
+  assert.equal(study.attempts.length, 2);
+  assert.equal(Math.max(first.attempts.length, second.attempts.length), 2);
+  assert.deepEqual(study.attempts.map(a => a.status), ['fail', 'fail']);
+  assert.equal(new Set(seen).size, 2);
+  assert.deepEqual(readStudy(cwd, scenario.id).attempts, []);
+  assert.equal(existsSync(join(cwd, '.unify', 'bench', 'results')), false);
+  interpretAttempt(cwd, draft.id, study.attempts[0].id, '同类错误');
+  const updated = structuredClone(draft.data);
+  updated.task.title += ' v2';
+  saveDraft(cwd, updated, draft);
+  await assert.rejects(retestDraft(cwd, draft.id, draft.data, getSolver), /当前版本/);
+  const failed = await retestDraft(cwd, draft.id, updated, id => model(id, () => { throw new Error('离线'); }));
+  assert.equal(failed.attempts.at(-1).status, 'error');
+  assert.notEqual(failed.attempts[0].caseId, failed.attempts.at(-1).caseId);
+  assert.equal(failed.attempts[0].interpretation, '同类错误');
+  assert.throws(() => interpretAttempt(cwd, draft.id, failed.attempts.at(-1).id, '同类错误'));
+  const remapped = id => { const m = getSolver(id); m.target.adapter.id = 'different'; return m; };
+  await assert.rejects(retestDraft(cwd, draft.id, updated, remapped), /接入配置已改变/);
+  const published = await publish(cwd, getDraft(cwd, draft.id));
+  assert.doesNotMatch(JSON.stringify(getCase(cwd, published)), /PRIVATE-CORRECTION|original-model|attempts|同类错误/);
+  deleteEntry(cwd, 'draft', draft.id);
+  assert.equal(readStudy(cwd, draft.id), undefined);
+  assert.ok(readStudy(cwd, scenario.id));
+});

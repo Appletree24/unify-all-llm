@@ -1,5 +1,7 @@
 import { deleteCollection, saveCollection } from '../../../src/bench/catalog.js';
-import { candidateEvidence, capture, deleteEntry, getCandidate, getCase, getDraft, listBench, saveDraft } from '../../../src/bench/cases.js';
+import { caseId, candidateEvidence, capture, deleteEntry, getCandidate, getCase, getDraft, listBench, saveDraft } from '../../../src/bench/cases.js';
+import { priorMaterials, recentRework } from '../../../src/bench/rework.js';
+import { interpretAttempt, readStudy } from '../../../src/bench/study.js';
 import { loadRun } from '../../../src/core/store.js';
 import { routingModeSchema } from '../../../src/core/config.js';
 import { readCacheReport } from '../../../src/core/cache-monitor.js';
@@ -301,6 +303,13 @@ const api: UnifyApi = {
     shell.showItemInFolder(join(ws.cwd, item.file));
   },
   async captureBench(cwd, turn, call, note, feedback) { return capture(currentWorkspace(cwd).cwd, turn, call, note, feedback); },
+  async benchRework(cwd) { return recentRework(currentWorkspace(cwd).cwd); },
+  async benchStudy(cwd, id) {
+    const ws = currentWorkspace(cwd);
+    return { study: readStudy(ws.cwd, id), version: caseId(getDraft(ws.cwd, id)) };
+  },
+  async benchRetest(cwd, id, data, judge) { return currentWorkspace(cwd).benchRetest(id, data, judge); },
+  async benchInterpret(cwd, id, attemptId, verdict) { return interpretAttempt(currentWorkspace(cwd).cwd, id, attemptId, verdict); },
   async benchIndex(cwd) { return listBench(currentWorkspace(cwd).cwd); },
   async benchSaveCollection(cwd, name, ids, previous) { return saveCollection(currentWorkspace(cwd).cwd, name, ids, previous); },
   async benchDeleteCollection(cwd, previous) { deleteCollection(currentWorkspace(cwd).cwd, previous); },
@@ -308,9 +317,10 @@ const api: UnifyApi = {
   async benchSaveDraft(cwd, data, previous) { return saveDraft(currentWorkspace(cwd).cwd, data, previous); },
   async benchEvidence(cwd, id) {
     const ws = currentWorkspace(cwd);
-    return { ...candidateEvidence(ws.cwd, id), record: loadRun(ws.cwd, getCandidate(ws.cwd, id).source.turn) };
+    const record = loadRun(ws.cwd, getCandidate(ws.cwd, id).source.turn);
+    return { ...candidateEvidence(ws.cwd, id), record, prior: priorMaterials(record) };
   },
-  async benchDraft(cwd, id, target, note, repo) { return currentWorkspace(cwd).benchDraft(id, target, note, repo); },
+  async benchDraft(cwd, id, target, note, repo, framing, call) { return currentWorkspace(cwd).benchDraft(id, target, note, repo, framing, call); },
   async benchRead(cwd, id, published) { return (published ? getCase : getDraft)(currentWorkspace(cwd).cwd, id); },
   async benchPublish(cwd, data, judge, options) { return currentWorkspace(cwd).benchPublish(data, judge, options); },
   async benchRun(cwd, ids, targets, judge, collection) { return currentWorkspace(cwd).benchRun(ids, targets, judge, collection); },

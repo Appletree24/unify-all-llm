@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
-import type { BenchCase, BenchIndex, BenchResult, Collection, Evidence, WorkspaceInfo } from '../shared/api.js';
+import type { BenchCase, BenchIndex, BenchResult, Collection, DraftStudy, Evidence, Framing, ReworkItem, WorkspaceInfo } from '../shared/api.js';
+import { exampleCase } from '../../../src/bench/examples.js';
+import { EvidencePicker, RetestPanel, ReworkList } from './Rework.js';
 import { SavedMaterials } from './MaterialInput.js';
 import { caseSchema } from '../../../src/bench/schema.js';
 import { unify } from './api.js';
@@ -8,7 +10,7 @@ import { CollectionEditor } from './CollectionEditor.js';
 import { usePresence } from './motion.js';
 import './Benchmark.css';
 
-type View = 'home' | 'candidate' | 'draft' | 'case' | 'suite' | 'revision';
+type View = 'home' | 'rework' | 'candidate' | 'draft' | 'case' | 'suite' | 'revision';
 type Filter = 'all' | 'cases' | 'drafts' | 'candidates';
 type BenchKind = BenchCase['review']['grader']['kind'];
 type CandidateItem = BenchIndex['candidates'][number];
@@ -65,6 +67,12 @@ export function BenchmarkPage({ ws, visible }: { ws: WorkspaceInfo; visible: boo
   const [candidate, setCandidate] = useState<CandidateItem>();
   const [evidence, setEvidence] = useState<Evidence>();
   const [note, setNote] = useState('');
+  const [rework, setRework] = useState<ReworkItem[]>([]);
+  const [guided, setGuided] = useState(false);
+  const [frame, setFrame] = useState<Framing>();
+  const [study, setStudy] = useState<DraftStudy>();
+  const [savedVersion, setSavedVersion] = useState('');
+  const [sourceCall, setSourceCall] = useState('');
   const [commit, setCommit] = useState('');
   const [paths, setPaths] = useState('');
   const [data, setData] = useState<BenchCase>();
@@ -112,6 +120,7 @@ export function BenchmarkPage({ ws, visible }: { ws: WorkspaceInfo; visible: boo
 
   function resetDetail() {
     originalDraft.current = undefined;
+    setFrame(undefined); setGuided(false); setStudy(undefined); setSavedVersion(''); setSourceCall('');
     setConfirmDelete(false); setDestination(scopeId);
     setId(''); setCandidate(undefined); setEvidence(undefined); setNote(''); setCommit(''); setPaths('');
     setData(undefined); setAdvanced(''); setInvalidMsg(''); setResults([]); setDirty(false); setError(''); setNotice('');
@@ -139,6 +148,34 @@ export function BenchmarkPage({ ws, visible }: { ws: WorkspaceInfo; visible: boo
     void unify.benchIndex(cwd).then(setIndex, e => setError(e instanceof Error ? e.message : String(e)));
   }
 
+  async function discoverRework() {
+    resetDetail(); setView('rework'); setRework([]);
+    await perform('正在查找近期对话', async () => setRework(await unify.benchRework(cwd)));
+  }
+
+  async function useRework(item: ReworkItem) {
+    await perform('正在读取线索', async () => {
+      const saved = index?.candidates.find(c => c.id === item.candidateId)
+        ?? await unify.captureBench(cwd, item.turn, item.call, item.reviewNote);
+      const source = await unify.benchEvidence(cwd, saved.id);
+      resetDetail(); setGuided(true); setView('candidate'); setId(saved.id); setCandidate(saved);
+      setNote(saved.note); setEvidence(source);
+    });
+  }
+
+  async function loadStudy(draftId: string) {
+    const result = await unify.benchStudy(cwd, draftId);
+    setStudy(result.study); setSavedVersion(result.version);
+  }
+
+  async function meetingExample() {
+    await perform('正在创建示例草稿', async () => {
+      const value = exampleCase('meeting-notes');
+      const saved = await unify.benchSaveDraft(cwd, value);
+      await loadSavedDraft(saved, value, '已创建会议纪要草稿，可以查看两份对照答案并试用收录流程。');
+    });
+  }
+
   function openCandidate(item: CandidateItem) {
     guardNav(() => {
       resetDetail(); setView('candidate'); setId(item.id); setCandidate(item); setNote(item.note ?? '');
@@ -151,6 +188,7 @@ export function BenchmarkPage({ ws, visible }: { ws: WorkspaceInfo; visible: boo
       resetDetail(); setView('draft'); setId(draftId);
       void perform('正在读取草稿', async () => {
         const c = await unify.benchRead(cwd, draftId, false);
+        await loadStudy(draftId);
         originalDraft.current = c;
         setData(c); setAdvanced(JSON.stringify(c, null, 2));
       });
@@ -174,6 +212,7 @@ export function BenchmarkPage({ ws, visible }: { ws: WorkspaceInfo; visible: boo
   async function loadSavedDraft(savedId: string, c: BenchCase, msg: string) {
     resetDetail();
     originalDraft.current = c;
+    await loadStudy(savedId);
     setView('draft'); setId(savedId); setData(c); setAdvanced(JSON.stringify(c, null, 2));
     setIndex(await unify.benchIndex(cwd));
     setNotice(msg);
@@ -225,7 +264,7 @@ export function BenchmarkPage({ ws, visible }: { ws: WorkspaceInfo; visible: boo
     await perform('正在根据线索整理草稿', async () => {
       const repoPaths = paths.split('\n').map(s => s.trim()).filter(Boolean);
       const repo = commit.trim() || repoPaths.length ? { commit: commit.trim(), paths: repoPaths } : undefined;
-      const generated = await unify.benchDraft(cwd, id, model, note, repo);
+      const generated = await unify.benchDraft(cwd, id, model, note, repo, frame, sourceCall || undefined);
       await loadSavedDraft(generated.id, generated.data, '已生成案例草稿，请审阅题面与评审标准。');
     });
   }
@@ -238,6 +277,7 @@ export function BenchmarkPage({ ws, visible }: { ws: WorkspaceInfo; visible: boo
       originalDraft.current = parsed;
       setId(savedId); setData(parsed); setAdvanced(JSON.stringify(parsed, null, 2));
       setDirty(false); setInvalidMsg('');
+      await loadStudy(savedId);
       setIndex(await unify.benchIndex(cwd));
       setNotice('草稿已保存。');
     });
@@ -302,6 +342,7 @@ export function BenchmarkPage({ ws, visible }: { ws: WorkspaceInfo; visible: boo
             <span>返回评测集</span>
           </button>
           <span className="bench-crumb">
+            {view === 'rework' && '最近对话'}
             {view === 'candidate' && '收藏线索'}
             {view === 'revision' && '修订已收录案例'}
             {view === 'draft' && (dirty ? '草稿 · 未保存' : '草稿')}
@@ -380,17 +421,20 @@ export function BenchmarkPage({ ws, visible }: { ws: WorkspaceInfo; visible: boo
 
       {!index && !error && <div className="bench-loading"><Spinner /><span>正在加载评测集…</span></div>}
 
+      {index && view === 'rework' && !busy && <ReworkList items={rework} onUse={item => void useRework(item)} onExample={() => void meetingExample()} />}
       {index && view === 'home' && (
         <div className={`bench-home${isFreshEmpty ? ' is-empty' : ''}`}>
           {isFreshEmpty ? (
             <div className="bench-empty-stage">
               <div className="bench-empty-mark" aria-hidden="true"><Icon name="bookmark" size={19} /></div>
               <h1>评测集</h1>
-              <p className="bench-empty-lede">在对话回复旁点击「留题」收藏线索，或直接新建评测案例。</p>
+              <p className="bench-empty-lede">选一次你改过的回答，看看同一个问题是否还会发生。</p>
               <div className="bench-empty-actions">
-                <button type="button" className="bench-btn" data-variant="primary" disabled={!!busy} onClick={newCase}>
-                  <Icon name="plus" size={15} />新建案例
+                <button type="button" className="bench-btn" data-variant="primary" disabled={!!busy} onClick={() => void discoverRework()}>
+                  <Icon name="bookmark" size={15} />从最近对话找题
                 </button>
+                <button type="button" className="bench-btn" disabled={!!busy} onClick={() => void meetingExample()}>试用会议纪要</button>
+                <button type="button" className="bench-btn" disabled={!!busy} onClick={newCase}>新建案例</button>
                 <button type="button" className="bench-btn" disabled={!!busy} onClick={() => editCollection('new')}>
                   新建分组
                 </button>
@@ -404,6 +448,7 @@ export function BenchmarkPage({ ws, visible }: { ws: WorkspaceInfo; visible: boo
                   <h1>{collection?.name ?? '评测集'}</h1>
                 </div>
                 <div className="bench-masthead-actions">
+                  <button type="button" className="bench-btn" disabled={!!busy} onClick={() => void discoverRework()}>从最近对话找题</button>
                   <button type="button" className="bench-btn" data-variant={scopeCases.length ? undefined : 'primary'} disabled={!!busy} onClick={newCase}>
                     <Icon name="plus" size={14} />新建案例
                   </button>
@@ -554,7 +599,8 @@ export function BenchmarkPage({ ws, visible }: { ws: WorkspaceInfo; visible: boo
                 <>
                   <section className="bench-doc-block">
                     <h2>当时的回答</h2>
-                    <div className="bench-prose">{evidence.answer}</div>
+                    <div className="bench-prose">{sourceCall
+                      ? [...evidence.record.results, evidence.record.synthesis?.result].find(r => r?.runId === sourceCall)?.text : evidence.answer}</div>
                   </section>
                   {candidate?.note && <section className="bench-doc-block"><h2>留题时的反馈</h2><p className="bench-prose">{candidate.note}</p></section>}
                   <section className="bench-doc-block"><h2>当时的上下文</h2>
@@ -571,9 +617,9 @@ export function BenchmarkPage({ ws, visible }: { ws: WorkspaceInfo; visible: boo
                   {evidence.followUp && (
                     <section className="bench-followup">
                       <div className="bench-followup-head">
-                        <h2>你在下一轮的追问纠正</h2>
+                        <h2>这次回答之后的提问</h2>
                         <button type="button" className="bench-btn" onClick={() => { setNote(evidence.followUp); setDirty(true); }}>
-                          采纳为期望说明
+                          引用到评审备注
                         </button>
                       </div>
                       <p className="bench-prose">{evidence.followUp}</p>
@@ -584,6 +630,14 @@ export function BenchmarkPage({ ws, visible }: { ws: WorkspaceInfo; visible: boo
             </article>
 
             <aside className="bench-aside">
+              {evidence && <EvidencePicker prior={evidence.prior} frame={frame} onChange={value => { setFrame(value); setDirty(true); }} />}
+              {evidence && !candidate?.source.call && (evidence.record.results.length > 1 || evidence.record.synthesis) && (
+                <label className="bench-field"><span>选取要复测的回答</span>
+                  <select value={sourceCall} onChange={e => { setSourceCall(e.target.value); setDirty(true); }}>
+                    <option value="">整轮回答</option>
+                    {[...evidence.record.results, ...(evidence.record.synthesis ? [evidence.record.synthesis.result] : [])].map(r =>
+                      <option key={r.runId} value={r.runId}>{r.targetId} · {r.runId === evidence.record.synthesis?.result.runId ? '汇总' : '回答'}</option>)}
+                  </select></label>)}
               <h2>整理为评测草稿</h2>
               <label className="bench-field">
                 <span>你期望模型怎么做？</span>
@@ -611,7 +665,8 @@ export function BenchmarkPage({ ws, visible }: { ws: WorkspaceInfo; visible: boo
 
               <div className="bench-action-stack">
                 {judgePicker('出题模型')}
-                <button type="button" className="bench-btn" data-variant="primary" disabled={!model || !evidence} onClick={() => void generateDraft()}>
+                <button type="button" className="bench-btn" data-variant="primary" disabled={!model || !evidence || (guided && !frame) ||
+                  (frame?.kind === 'original' && !frame.quote.trim()) || (frame?.kind === 'scenario' && !frame.condition.trim())} onClick={() => void generateDraft()}>
                   <span className="bench-ico" aria-hidden="true"><Icon name="spark" /></span>
                   <span>生成案例草稿</span>
                 </button>
@@ -639,6 +694,14 @@ export function BenchmarkPage({ ws, visible }: { ws: WorkspaceInfo; visible: boo
             onSave={view === 'draft' ? () => void saveCurrentDraft() : undefined}
             onPublish={() => void publishCurrentDraft()}
           />
+          {view === 'draft' && study && <RetestPanel study={study} version={savedVersion} dirty={dirty}
+            canRun={!invalidMsg && (data.review.grader.kind !== 'rubric' || !!model)}
+            onRun={() => void perform('正在独立作答并评分', async () => {
+              setStudy(await unify.benchRetest(cwd, id, data, data.review.grader.kind === 'rubric' ? model : undefined));
+            })}
+            onInterpret={(attempt, verdict) => void perform('正在保存复核判断', async () => {
+              setStudy(await unify.benchInterpret(cwd, id, attempt, verdict));
+            })} />}
         </fieldset>
       )}
 

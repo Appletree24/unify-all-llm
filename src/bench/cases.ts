@@ -30,7 +30,7 @@ export const draftsDir = (cwd: string) => join(cwd, '.unify', 'bench', 'drafts')
 export function sourceAnswer(run: RunRecord, call?: string) {
   const results = [...run.results, ...(run.synthesis ? [run.synthesis.result] : [])];
   if (!call) return results.map(r => r.text || r.error || '').filter(Boolean).join('\n\n');
-  const match = results.find(r => r.runId === call);
+  const match = results.find(r => r.runId === call) ?? run.calls.find(c => c.scope === 'answer' && c.id === call)?.result;
   if (!match) throw new Error('这条回答不属于所选轮次');
   return match.text || match.error || '';
 }
@@ -46,6 +46,7 @@ export function capture(cwd: string, turn: string | undefined, call?: string, no
   insert(inbox(cwd), id, candidate);
   return candidate;
 }
+export const candidateIds = (cwd: string) => ids(inbox(cwd));
 export function getCandidate(cwd: string, id: string) {
   return candidateSchema.parse(read(filename(inbox(cwd), id)));
 }
@@ -79,7 +80,11 @@ export function deleteEntry(cwd: string, kind: 'case' | 'draft' | 'candidate', i
   if (kind === 'case') return deleteCase(cwd, id);
   if (kind !== 'draft' && kind !== 'candidate') throw new Error('无效的条目类型');
   const dir = kind === 'draft' ? draftsDir(cwd) : inbox(cwd);
-  withWriteLock(dir, () => unlinkSync(filename(dir, id)));
+  withWriteLock(dir, () => {
+    const path = filename(dir, id);
+    unlinkSync(path);
+    if (kind === 'draft' && existsSync(path + '.study')) unlinkSync(path + '.study');
+  });
 }
 
 export function getDraft(cwd: string, id: string) {
