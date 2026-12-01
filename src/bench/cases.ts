@@ -1,3 +1,4 @@
+import { projectStateDir } from '../core/project-state.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
@@ -25,8 +26,8 @@ const candidateSchema = z.object({ version: z.literal(1), id: nonempty, source: 
 export type Candidate = z.infer<typeof candidateSchema>;
 export type BenchIndex = { collections: Collection[]; candidates: Candidate[]; drafts: { id: string; title: string }[]; cases: { id: string; title: string; kind: BenchKind }[] };
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
-const inbox = (cwd: string) => join(cwd, '.unify', 'bench', 'inbox');
-export const draftsDir = (cwd: string) => join(cwd, '.unify', 'bench', 'drafts');
+const inbox = (cwd: string) => join(projectStateDir(cwd), 'bench', 'inbox');
+export const draftsDir = (cwd: string) => join(projectStateDir(cwd), 'bench', 'drafts');
 export function sourceAnswer(run: RunRecord, call?: string) {
   const results = [...run.results, ...(run.synthesis ? [run.synthesis.result] : [])];
   if (!call) return results.map(r => r.text || r.error || '').filter(Boolean).join('\n\n');

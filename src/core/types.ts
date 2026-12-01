@@ -90,6 +90,8 @@ export interface InteractionOption {
   label: string;
   description?: string;
   tone?: 'primary' | 'secondary' | 'danger';
+  /** Protocol permission semantics, independent of the display label and option id. */
+  kind?: 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always';
 }
 
 export interface InteractionQuestion {
@@ -153,6 +155,7 @@ export interface DetectResult {
 
 export interface ProviderAdapter {
   id: string;
+  supportsApprovals?: boolean;
   nativeConversation?: boolean;
   label: string;
   defaultModel?: string;
@@ -187,7 +190,23 @@ export interface TargetSnapshot {
 
 export type RunStatus = 'running' | 'succeeded' | 'failed' | 'cancelled' | 'timed_out' | 'interrupted';
 
-export interface RunResult {
+export interface RunTiming {
+  /** Time spent in completed active intervals, excluding waits for user input. */
+  durationMs: number;
+  runningSince?: number;
+}
+
+export function elapsedMs(timing: RunTiming, now = Date.now()): number {
+  return timing.durationMs + (timing.runningSince === undefined ? 0 : Math.max(0, now - timing.runningSince));
+}
+
+export function setClockRunning(timing: RunTiming, running: boolean): RunTiming {
+  if (running === (timing.runningSince !== undefined)) return timing;
+  const now = Date.now();
+  return { durationMs: elapsedMs(timing, now), runningSince: running ? now : undefined };
+}
+
+export interface RunResult extends RunTiming {
   runId: string;
   targetId: string;
   provider: string;
@@ -198,7 +217,6 @@ export interface RunResult {
   text: string;
   reasoning: string;
   error?: string;
-  durationMs: number;
   usage?: Usage;
   cacheWarnings?: string[];
   tools?: ToolUse[];

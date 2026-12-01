@@ -20,6 +20,36 @@ function formatToolInputDetail(input: Record<string, any>): string | undefined {
   return JSON.stringify(input, null, 2).slice(0, 1200);
 }
 
+export async function answerClaudeQuestion(label: string, input: Record<string, any>, interact: NonNullable<RunRequest['interact']>) {
+  if (!Array.isArray(input.questions) || !input.questions.length) return { behavior: 'deny', message: '缺少问题' };
+  const questions: InteractionQuestion[] = input.questions.map((q: any, idx: number) => ({
+    id: String(q.question ?? q.id ?? `q_${idx}`),
+    header: typeof q.header === 'string' ? q.header : undefined,
+    question: String(q.question ?? ''),
+    options: Array.isArray(q.options)
+      ? q.options.map((o: any) => ({
+          label: String(o.label ?? ''),
+          description: typeof o.description === 'string' ? o.description : undefined,
+        }))
+      : undefined,
+    multiSelect: q.multiSelect === true,
+    allowOther: true,
+  }));
+  const res = await interact({
+    kind: 'question',
+    title: label + ' 请求补充信息',
+    tool: 'AskUserQuestion',
+    questions,
+  });
+  if (res.cancelled) return { behavior: 'deny', message: '用户取消了回答' };
+  const answers: Record<string, string> = {};
+  for (const q of questions) {
+    const picked = res.answers?.[q.id];
+    if (picked?.length) answers[q.id] = picked.join(', ');
+  }
+  return { behavior: 'allow', updatedInput: { ...input, answers } };
+}
+
 function mapClaudeResult(ev: Record<string, any>, req: RunRequest, acc: string): ProviderEvent {
   if (ev.is_error) {
     return { type: 'error', message: String(ev.result ?? ev.subtype ?? 'unknown error') };
@@ -78,50 +108,9 @@ async function* runClaudeInteractive(req: RunRequest, bin: BinaryTarget): AsyncG
           const toolName = String(inner.tool_name ?? 'tool');
           const input = (inner.input && typeof inner.input === 'object') ? inner.input : {};
 
-          if (toolName === 'AskUserQuestion' && Array.isArray(input.questions)) {
-            const questions: InteractionQuestion[] = input.questions.map((q: any, idx: number) => ({
-              id: String(q.question ?? q.id ?? `q_${idx}`),
-              header: typeof q.header === 'string' ? q.header : undefined,
-              question: String(q.question ?? ''),
-              options: Array.isArray(q.options)
-                ? q.options.map((o: any) => ({
-                    label: String(o.label ?? ''),
-                    description: typeof o.description === 'string' ? o.description : undefined,
-                  }))
-                : undefined,
-              multiSelect: q.multiSelect === true,
-              allowOther: true,
-            }));
-            const res = await interact({
-              kind: 'question',
-              title: 'Claude 请求补充信息',
-              tool: toolName,
-              questions,
-            });
-            if (res.cancelled) {
-              session.send({
-                type: 'control_response',
-                response: {
-                  subtype: 'success',
-                  request_id: requestId,
-                  response: { behavior: 'deny', message: '用户取消了回答' },
-                },
-              });
-            } else {
-              const answers: Record<string, string> = {};
-              for (const q of questions) {
-                const picked = res.answers?.[q.id] ?? [];
-                if (picked.length) answers[q.id] = picked.join(', ');
-              }
-              session.send({
-                type: 'control_response',
-                response: {
-                  subtype: 'success',
-                  request_id: requestId,
-                  response: { behavior: 'allow', updatedInput: { ...input, answers } },
-                },
-              });
-            }
+          if (toolName === 'AskUserQuestion') {
+            const response = await answerClaudeQuestion('Claude', input, interact);
+            session.send({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response } });
           } else {
             const res = await interact({
               kind: 'approval',
@@ -243,6 +232,7 @@ async function* runClaudeHeadless(req: RunRequest, bin: BinaryTarget): AsyncGene
 export function createClaudeAdapter(bin: BinaryTarget = DEFAULT_CLAUDE_BIN): ProviderAdapter {
   return {
     id: 'claude',
+    supportsApprovals: true,
     nativeConversation: true,
     label: 'Claude',
     capabilities: { askPolicy: 'read-tools', exec: true },

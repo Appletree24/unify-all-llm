@@ -268,6 +268,22 @@ export class SettingsView {
         ],
         open: () => this.page('高级配置', '编辑别名、自定义协议端点、额度命令及全局开关', () => this.advanced()),
       },
+      {
+        label: 'Harness 工具授权', chevron: true, scope: 'user',
+        summary: '按 Harness 设置是否自动批准工具请求，适用于所有项目及其模型别名。',
+        open: () => this.page('Harness 工具授权', 'Enter 切换逐次确认或自动批准。模型提问仍由你回答。', () => {
+          const { cfg, targets } = this.state();
+          return targets.filter(t => t.id === t.adapter.id && t.adapter.supportsApprovals).map(t => {
+            const auto = cfg.harnessApprovals?.[t.id] === 'auto';
+            return {
+              label: t.label, value: auto ? '自动批准' : '逐次确认', scope: 'user',
+              valueStyle: auto ? YELLOW : DIM,
+              summary: `从下一轮起，对所有使用 ${t.id} 的模型生效。`,
+              open: () => this.save('harnessApprovals', auto ? undefined : 'auto', t.id),
+            };
+          });
+        }),
+      },
     ];
   }
 

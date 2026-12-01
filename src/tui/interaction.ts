@@ -124,7 +124,7 @@ export class InteractionView {
       s.put(x, bodyY + this.pageSize + i, truncate(text, width), focused && selected ? '1;7' : '');
     });
     if (!focused) {
-      s.put(x, inputY, 'Ctrl+G 回答', color);
+      s.put(x, inputY, truncate(approval ? 'Ctrl+G 回答 · 或点击面板' : 'Ctrl+G 回答', width), color);
       return { top };
     }
     if (approval) return { top };

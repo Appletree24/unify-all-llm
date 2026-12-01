@@ -27,7 +27,7 @@ export const benchHelp = `unify bench — 从日常失败构造评测题
   run [题目id ...] --models a,b              运行指定题目，省略 id 运行整个题集
       [--collection <集合id>] [--judge <评审目标>] [--json]
 
-草稿保存在 .unify/bench/drafts，已发布题目保存在 unify-bench/。`;
+草稿保存在用户目录 ~/.unify/projects/<项目键>/bench/drafts，已发布题目保存在 unify-bench/。`;
 export async function benchCommand(cwd: string, args: string[], signal: AbortSignal) {
   const [cmd, ...rest] = args;
   if (!cmd || ['help', '--help', '-h'].includes(cmd)) { console.log(benchHelp); return 0; }

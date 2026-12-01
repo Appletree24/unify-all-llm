@@ -34,6 +34,7 @@ const memorySchema = z.strictObject({
 const schema = z.strictObject({
   showReasoning: z.boolean().optional(), mouse: z.boolean().optional(),
   disableClaude: z.boolean().optional(),
+  harnessApprovals: z.record(id, z.enum(['ask', 'auto'])).optional(),
   providers: z.array(id).min(1).refine((a) => new Set(a).size === a.length, '目标不能重复').optional(),
   synthesizer: id.optional(), executor: id.optional(), decider: id.optional(),
   routing: routingModeSchema.optional(),
@@ -87,6 +88,7 @@ export function mergeConfig(user: Config, project: Config): Config {
   return removeRetiredGemini({
     ...user, ...project, custom: user.custom, quotaCommands: user.quotaCommands,
     disableClaude: user.disableClaude ?? false,
+    harnessApprovals: user.harnessApprovals,
     reasoningEffort: { ...user.reasoningEffort, ...project.reasoningEffort },
     models: { ...user.models, ...project.models }, targets: { ...user.targets, ...project.targets },
     ...(user.collaborationGraphs || project.collaborationGraphs ? { collaborationGraphs: { ...user.collaborationGraphs, ...project.collaborationGraphs } } : {}),

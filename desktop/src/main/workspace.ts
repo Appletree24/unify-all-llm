@@ -3,14 +3,14 @@ import { HarnessPool } from '../../../src/core/harness-pool.js';
 import { answerMode } from '../../../src/core/routing.js';
 import { repoSchema, type BenchCase, type Publication, type Repository } from '../../../src/bench/cases.js';
 import { draftCase, publish, retestDraft, runBench } from '../../../src/bench/workflow.js';
-import { lstatSync, mkdtempSync, realpathSync, renameSync, rmdirSync, statSync } from 'node:fs';
-import { basename, isAbsolute, join, relative, sep } from 'node:path';
+import { lstatSync, mkdtempSync, renameSync, rmdirSync, statSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { atomicWrite } from '../../../src/core/atomic-write.js';
 import { loadConfig, parseConfig, timeoutMillis, readJson, type Config } from '../../../src/core/config.js';
 import { currentGitBranch, listGitBranches, switchGitBranch } from '../../../src/core/git-branches.js';
 import { projectConfigPath, userConfigPath, writeSetting } from '../../../src/core/settings.js';
 import { readSessionSettings, sessionSettingsPath, summarizeSessions } from '../../../src/core/sessions.js';
-import { listRunIds, loadRun, saveRun, type RunRecord } from '../../../src/core/store.js';
+import { listRunIds, loadRun, runDir, runsDir, saveRun, type RunRecord } from '../../../src/core/store.js';
 import { graphIssue, roleNames } from '../../../src/core/collaboration.js';
 import { discussionFormat } from '../shared/decision-format.js';
 import { commitMaterials } from './materials.js';
@@ -125,6 +125,7 @@ export class Workspace {
         installed: this.installed.get(t.id),
         test: this.modelTests.state(t),
         exec: t.adapter.capabilities.exec, askPolicy: t.adapter.capabilities.askPolicy,
+        supportsApprovals: t.adapter.supportsApprovals,
         models: targetModelIds(t, this.targets), efforts: [...effortChoices(t)],
       };
     });
@@ -176,7 +177,7 @@ export class Workspace {
     const live = this.handles.get(id);
     if (live) return live.record;
     try {
-      const mtime = statSync(join(this.cwd, '.unify', 'runs', id, 'run.json')).mtimeMs;
+      const mtime = statSync(join(runDir(this.cwd, id), 'run.json')).mtimeMs;
       const hit = this.runCache.get(id);
       if (hit && hit.mtime === mtime && !ACTIVE.has(hit.run.status)) return hit.run;
       const run = loadRun(this.cwd, id);
@@ -225,11 +226,8 @@ export class Workspace {
     if (!runs.length) throw new Error('找不到这段对话');
     if (runs.some((r) => ACTIVE.has(r.status))) throw new Error(SESSION_BUSY);
 
-    const root = realpathSync(join(this.cwd, '.unify', 'runs'));
-    const fromProject = relative(realpathSync(this.cwd), root);
-    if (!fromProject || fromProject === '..' || fromProject.startsWith(`..${sep}`) || isAbsolute(fromProject)) {
-      throw new Error('对话记录目录必须位于当前项目内');
-    }
+    const root = runsDir(this.cwd);
+    if (!lstatSync(dirname(root)).isDirectory() || !lstatSync(root).isDirectory()) throw new Error('对话记录目录已更改');
     const pending = this.trashSessionRuns(root, runs, trash);
     this.deletions.set(id, pending);
     try { await pending; }
@@ -589,7 +587,7 @@ export class Workspace {
   }
 
   runDir(id: string): string {
-    return join(this.cwd, '.unify', 'runs', id);
+    return runDir(this.cwd, id);
   }
 
   /** Cancel everything and wait for cleanup and the final record writes. */

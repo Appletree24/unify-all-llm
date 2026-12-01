@@ -1,6 +1,12 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { after } from 'node:test';
+
+// Child CLI fixtures change HOME. Keep their project journals shared with the test process.
+const projectsDir = mkdtempSync(join(tmpdir(), 'unify-test-projects-'));
+process.env.UNIFY_PROJECTS_DIR = projectsDir;
+after(() => rmSync(projectsDir, { recursive: true, force: true }));
 
 export function workspace(t) {
   const path = mkdtempSync(join(tmpdir(), 'unify-test-'));

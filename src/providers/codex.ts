@@ -202,13 +202,15 @@ async function* runCodexAppServer(req: RunRequest, bin: BinaryTarget): AsyncGene
           continue;
         }
         if (ev.method === 'item/commandExecution/requestApproval' || ev.method === 'execCommandApproval') {
-          const response = await interact({
+          const options = Array.isArray(params.availableDecisions)
+            ? APPROVAL_OPTIONS.filter(o => params.availableDecisions.includes(o.id)) : APPROVAL_OPTIONS;
+          const response = options.length ? await interact({
             kind: 'approval',
             title: params.kind === 'writeStdin' ? 'Codex 请求向终端发送输入' : 'Codex 请求执行命令',
             tool: 'shell',
             detail: formatCommandApprovalDetail(params) || undefined,
-            options: APPROVAL_OPTIONS,
-          });
+            options,
+          }) : { cancelled: true };
           session.send({ id: ev.id, result: { decision: normalizeDecision(response.optionId, response.cancelled) } });
           continue;
         }
@@ -234,7 +236,7 @@ async function* runCodexAppServer(req: RunRequest, bin: BinaryTarget): AsyncGene
             tool: 'permissions',
             detail: detailParts.join('\n') || undefined,
             options: [
-              { id: 'turn', label: '本轮授权', tone: 'primary' },
+              { id: 'turn', label: '本轮授权', tone: 'primary', kind: 'allow_once' },
               { id: 'session', label: '本会话授权', tone: 'secondary' },
               { id: 'decline', label: '拒绝', tone: 'danger' },
             ],
@@ -396,6 +398,7 @@ async function* runCodexAppServer(req: RunRequest, bin: BinaryTarget): AsyncGene
 export function createCodexAdapter(bin: BinaryTarget = DEFAULT_CODEX_BIN): ProviderAdapter {
   return {
     id: 'codex',
+    supportsApprovals: true,
     nativeConversation: true,
     label: 'Codex',
     capabilities: { askPolicy: 'sandbox-read-only', exec: true },

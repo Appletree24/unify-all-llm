@@ -42,6 +42,7 @@ export interface TargetInfo {
   installed?: boolean;
   test?: ModelTestState;
   exec: boolean;
+  supportsApprovals?: boolean;
   askPolicy: string;
   models: string[];
   efforts: ReasoningEffort[];

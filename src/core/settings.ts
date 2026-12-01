@@ -7,7 +7,7 @@ import type { ModelTarget } from './types.js';
 import { buildRegistry } from '../providers/index.js';
 
 export type SettingField = keyof Config;
-export const userField = (field: SettingField) => field === 'custom' || field === 'quotaCommands' || field === 'disableClaude';
+export const userField = (field: SettingField) => field === 'custom' || field === 'quotaCommands' || field === 'disableClaude' || field === 'harnessApprovals';
 export const userConfigPath = () => join(homedir(), '.unify', 'config.json');
 export const projectConfigPath = (cwd: string) => join(cwd, 'unify.config.json');
 

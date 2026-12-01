@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startComparison, selectPlan } from '../dist/core/workflow.js';
-import { historyAfter, loadRun } from '../dist/core/store.js';
+import { historyAfter, loadRun, runDir } from '../dist/core/store.js';
 import { advisorTrigger } from '../dist/core/advisor.js';
 import { aborted, deferred, target, workspace } from './helpers.mjs';
 
@@ -49,7 +49,7 @@ test('advisor resolves a confident but incorrect repository answer, preserves it
   const saved = loadRun(f.cwd, run.id);
   assert.equal(selectPlan(saved).text, corrected);
   assert.match(historyAfter(saved)[0].answer, /更正：[\s\S]*retry\.js:2/);
-  assert.equal(readFileSync(join(f.cwd, '.unify', 'runs', run.id, 'answer-primary.md'), 'utf8').trim(), corrected);
+  assert.equal(readFileSync(join(runDir(f.cwd, run.id), 'answer-primary.md'), 'utf8').trim(), corrected);
   const retry = await f.ask({ config: { routing: 'single', advisor: 'off' }, retry: { record: saved, targetIds: ['primary'] } }).done;
   assert.equal(retry.advisor.status, 'revised');
   assert.equal(retry.calls[0].input.prompt, run.calls[0].input.prompt);

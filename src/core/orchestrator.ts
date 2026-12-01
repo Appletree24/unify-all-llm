@@ -1,9 +1,10 @@
 import type { HarnessPool } from './harness-pool.js';
+import type { Config } from './config.js';
 import { randomUUID } from 'node:crypto';
 import { collectMemoryReport } from '../memory/report.js';
 import type { NativeConversation } from './native-conversation.js';
 import { monitorCache, type CacheContext } from './cache-monitor.js';
-import { appendToolUse, type ChatMessage, type InteractionHandler, type InteractionRequest, type InteractionResponse, type ModelTarget, type ProviderEvent, type RunMode, type RunResult } from './types.js';
+import { appendToolUse, setClockRunning, type ChatMessage, type InteractionHandler, type InteractionRequest, type InteractionResponse, type ModelTarget, type ProviderEvent, type RunMode, type RunResult, type RunTiming } from './types.js';
 
 export interface RunOptions {
   harnesses?: HarnessPool;
@@ -20,21 +21,38 @@ export interface RunOptions {
   runId?: string;
   signal?: AbortSignal;
   interact?: InteractionHandler;
+  harnessApprovals?: Config['harnessApprovals'];
+  onTiming?: (targetId: string, timing: RunTiming) => void;
   onEvent?: (targetId: string, ev: ProviderEvent) => void;
 }
 
 const message = (err: unknown) => err instanceof Error ? err.message : String(err);
 
+function allowOnce(request: InteractionRequest): string | undefined {
+  if (request.kind !== 'approval') return;
+  if (!request.options?.length) return 'accept';
+  const options = request.options.filter(option => option.tone !== 'danger');
+  return options.find(option => option.kind === 'allow_once')?.id
+    ?? options.find(option => !option.kind && ['accept', 'allow', 'approve', 'allow_once'].includes(option.id))?.id;
+}
+
 /** One authoritative terminal event, after protocol completion and transport cleanup. */
 export async function runOne(target: ModelTarget, opts: RunOptions): Promise<RunResult> {
   if (!Number.isFinite(opts.timeoutMs) || opts.timeoutMs <= 0 || opts.timeoutMs > 2_147_483_647) throw new Error('timeoutMs 超出有效范围');
-  const started = Date.now();
   const ctl = new AbortController();
   const res: RunResult = {
     runId: opts.runId ?? randomUUID(), targetId: target.id, provider: target.adapter.id, model: target.model, reasoningEffort: target.reasoningEffort,
     status: 'running', ok: false, text: '', reasoning: '', durationMs: 0,
   };
   let stopped = false;
+  let timing: RunTiming = { durationMs: 0 };
+  const setRunning = (running: boolean) => {
+    const next = setClockRunning(timing, running);
+    if (next === timing) return;
+    timing = next;
+    try { opts.onTiming?.(target.id, next); }
+    catch (err) { (res.observerErrors ??= []).push(message(err)); }
+  };
   let monitor: ReturnType<typeof monitorCache> | undefined;
   let terminal: Extract<ProviderEvent, { type: 'done' | 'error' }> | undefined;
   let notifyAbort!: () => void;
@@ -43,35 +61,42 @@ export async function runOne(target: ModelTarget, opts: RunOptions): Promise<Run
     if (ctl.signal.aborted) return;
     res.status = status;
     res.error = status === 'cancelled' ? '已取消' : '请求超时';
+    setRunning(false);
     ctl.abort();
     notifyAbort();
   };
   const onAbort = () => cancel('cancelled');
   opts.signal?.addEventListener('abort', onAbort, { once: true });
   if (opts.signal?.aborted) onAbort();
-  let remainingMs = opts.timeoutMs;
-  let timerStarted = Date.now();
-  let timer: NodeJS.Timeout | undefined = setTimeout(() => cancel('timed_out'), remainingMs);
+  let timer: NodeJS.Timeout | undefined;
+  if (!ctl.signal.aborted) {
+    setRunning(true);
+    timer = setTimeout(() => cancel('timed_out'), opts.timeoutMs);
+  }
   let waitingUsers = 0;
   const pauseTimer = () => {
     if (waitingUsers++ === 0 && timer) {
       clearTimeout(timer);
       timer = undefined;
-      remainingMs = Math.max(1000, remainingMs - (Date.now() - timerStarted));
+      setRunning(false);
     }
   };
   const resumeTimer = () => {
     if (waitingUsers > 0 && --waitingUsers === 0 && !stopped && !ctl.signal.aborted) {
-      timerStarted = Date.now();
-      timer = setTimeout(() => cancel('timed_out'), remainingMs);
+      setRunning(true);
+      timer = setTimeout(() => cancel('timed_out'), Math.max(1000, opts.timeoutMs - timing.durationMs));
     }
   };
-  const interact: InteractionHandler | undefined = opts.interact
+  const autoApprove = target.adapter.supportsApprovals && opts.harnessApprovals?.[target.adapter.id] === 'auto';
+  const interact: InteractionHandler | undefined = (opts.interact || autoApprove)
     ? async (request: InteractionRequest): Promise<InteractionResponse> => {
-      if (ctl.signal.aborted) return { cancelled: true };
+      if (stopped || ctl.signal.aborted) return { cancelled: true };
+      const optionId = autoApprove ? allowOnce(request) : undefined;
+      if (optionId) return { optionId };
+      if (!opts.interact) return { cancelled: true };
       pauseTimer();
       try {
-        return await opts.interact!(request);
+        return await opts.interact(request);
       } finally {
         resumeTimer();
       }
@@ -133,10 +158,11 @@ export async function runOne(target: ModelTarget, opts: RunOptions): Promise<Run
     }
   } finally {
     stopped = true;
+    setRunning(false);
     if (timer) clearTimeout(timer);
     opts.signal?.removeEventListener('abort', onAbort);
   }
-  res.durationMs = Date.now() - started;
+  res.durationMs = timing.durationMs;
   monitor?.finish();
   emit(res.ok ? { type: 'done', text: res.text, usage: res.usage, ...(res.memoryReferences && { memoryReferences: res.memoryReferences }) } : {
     type: 'error', message: res.error ?? '模型执行失败',

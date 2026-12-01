@@ -21,8 +21,8 @@ export function insert(dir: string, id: string, data: unknown) {
   finally { unlinkSync(tmp); }
 }
 
-export function withWriteLock<T>(dir: string, write: () => T): T {
-  mkdirSync(dir, { recursive: true });
+export function withWriteLock<T>(dir: string, write: () => T, mode = 0o700): T {
+  mkdirSync(dir, { recursive: true, mode });
   const lock = join(dir, 'write.lock');
   try { writeFileSync(lock, String(process.pid), { flag: 'wx', mode: 0o600 }); }
   catch (err) {

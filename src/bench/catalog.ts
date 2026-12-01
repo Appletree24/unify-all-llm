@@ -31,7 +31,7 @@ function changeCatalog<T>(cwd: string, change: (catalog: Catalog) => T): T {
     const result = change(catalog);
     if (JSON.stringify(catalog) !== before) atomicWrite(manifest(cwd), JSON.stringify(catalog, null, 2) + '\n');
     return result;
-  });
+  }, 0o777);
 }
 
 

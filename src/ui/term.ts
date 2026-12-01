@@ -1,4 +1,4 @@
-import type { ProviderEvent } from '../core/types.js';
+import { elapsedMs, type ProviderEvent, type RunTiming } from '../core/types.js';
 import { formatMemoryReferences } from '../memory/report.js';
 
 const tty = process.stdout.isTTY === true;
@@ -22,12 +22,17 @@ export function header(title: string, note = ''): void {
  * the moment it completes.
  */
 export class FanOutView {
-  private state = new Map<string, { chars: number; start: number; status: 'run' | 'ok' | 'err'; tool?: string }>();
+  private state = new Map<string, { chars: number; timing: RunTiming; status: 'run' | 'ok' | 'err'; tool?: string }>();
   private timer?: NodeJS.Timeout;
   private frame = 0;
 
   constructor(private labels: Record<string, string>) {
-    for (const id of Object.keys(labels)) this.state.set(id, { chars: 0, start: Date.now(), status: 'run' });
+    for (const id of Object.keys(labels)) this.state.set(id, { chars: 0, timing: { durationMs: 0 }, status: 'run' });
+  }
+
+  setTiming(id: string, timing: RunTiming): void {
+    const state = this.state.get(id);
+    if (state) state.timing = timing;
   }
 
   start(): void {
@@ -51,7 +56,7 @@ export class FanOutView {
       if (s.status === 'ok') return green(`${name} ✓`);
       if (s.status === 'err') return red(`${name} ✗`);
       const extra = s.tool ? ` ${s.tool}` : s.chars ? ` ${s.chars}字` : '';
-      return `${name} ${spin} ${secs(Date.now() - s.start)}${dim(extra)}`;
+      return `${name} ${spin} ${secs(elapsedMs(s.timing))}${dim(extra)}`;
     });
     const line = parts.join(dim('  │  '));
     this.clear();
@@ -69,12 +74,12 @@ export class FanOutView {
     } else if (ev.type === 'done') {
       s.status = 'ok';
       this.clear();
-      header(this.labels[id], secs(Date.now() - s.start));
+      header(this.labels[id], secs(elapsedMs(s.timing)));
       process.stdout.write(ev.text.trim() + formatMemoryReferences(ev.memoryReferences) + '\n');
     } else if (ev.type === 'error') {
       s.status = 'err';
       this.clear();
-      header(this.labels[id], secs(Date.now() - s.start));
+      header(this.labels[id], secs(elapsedMs(s.timing)));
       process.stdout.write(red(`失败: ${ev.message}`) + '\n');
     }
   }

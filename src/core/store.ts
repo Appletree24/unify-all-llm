@@ -1,4 +1,5 @@
-import { TOOL_STATUSES } from './types.js';
+import { projectStateDir } from './project-state.js';
+import { elapsedMs, TOOL_STATUSES } from './types.js';
 import { atomicWrite } from './atomic-write.js';
 import { formatMemoryReferences } from '../memory/report.js';
 import { extractFinalPlan, synthesisFormatter } from './synth.js';
@@ -43,6 +44,7 @@ const resultSchema = z.object({
   runId: safeId, targetId: safeId, provider: safeId, model: z.string().optional(), reasoningEffort: effortSchema.optional(),
   status: z.enum(['running', 'succeeded', 'failed', 'cancelled', 'timed_out', 'interrupted']),
   ok: z.boolean(), text: z.string(), reasoning: z.string(), error: z.string().optional(), durationMs: z.number().nonnegative(),
+  runningSince: z.number().optional(),
   usage: z.object({
     inputTokens: z.number().optional(),
     outputTokens: z.number().optional(),
@@ -136,9 +138,9 @@ export function newRunId(): string {
   return `${new Date().toISOString().replace(/[-:.]/g, '')}-${process.hrtime.bigint().toString().padStart(20, '0')}-${randomUUID()}`;
 }
 
-const runsDir = (cwd: string) => join(cwd, '.unify', 'runs');
+export const runsDir = (cwd: string) => join(projectStateDir(cwd), 'runs');
 
-function runDir(cwd: string, id: string): string {
+export function runDir(cwd: string, id: string): string {
   return join(runsDir(cwd), safeId.parse(id));
 }
 
@@ -219,7 +221,13 @@ export function loadRun(cwd: string, id?: string): RunRecord {
     run.status = 'interrupted';
     if (run.advisor?.status === 'checking') run.advisor.status = 'failed';
     for (const result of [...run.results, ...run.calls.map((c) => c.result), ...(run.synthesis ? [run.synthesis.result] : [])]) {
-      if (result.status === 'running') { result.status = 'interrupted'; result.ok = false; result.error = '上次执行未保存终态'; }
+      if (result.status === 'running') {
+        result.durationMs = elapsedMs(result, Date.parse(run.updatedAt));
+        delete result.runningSince;
+        result.status = 'interrupted';
+        result.ok = false;
+        result.error = '上次执行未保存终态';
+      }
     }
   }
   return run;

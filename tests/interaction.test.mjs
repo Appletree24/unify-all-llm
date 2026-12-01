@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import './helpers.mjs';
 import { runOne } from '../dist/core/orchestrator.js';
 import { startComparison, startExecution } from '../dist/core/workflow.js';
 import { createAntigravityAdapter } from '../dist/providers/antigravity.js';
@@ -233,6 +234,17 @@ rl.on('line', (line) => {
       assert.deepEqual(parsed.perm, { permissions: { network: { enabled: true } }, scope: 'session' });
       assert.deepEqual(parsed.input, { answers: { db: { answers: ['SQLite'] } } });
       assert.deepEqual(parsed.mcp, { action: 'accept', content: { value: 'tok-123' } });
+      const manual = [];
+      const auto = await runOne({ id: 'codex-alias', adapter }, {
+        cwd, mode: 'exec', prompt: 'run checks', timeoutMs: 5000, harnessApprovals: { codex: 'auto' },
+        interact: async req => { manual.push(req.kind); return { cancelled: true }; },
+      });
+      assert.equal(auto.ok, true, auto.error);
+      const replies = JSON.parse(auto.text.slice(3));
+      assert.deepEqual(replies.cmd, { decision: 'accept' });
+      assert.deepEqual(replies.file, { decision: 'accept' });
+      assert.equal(replies.perm.scope, 'turn');
+      assert.deepEqual(manual, ['question', 'input']);
     });
   });
 
@@ -279,6 +291,16 @@ rl.on('line', (line) => {
       assert.equal(parsed.bash.behavior, 'deny');
       assert.equal(parsed.ask.behavior, 'allow');
       assert.deepEqual(parsed.ask.updatedInput.answers, { 'Target env?': 'Staging' });
+      const auto = await runOne({ id: adapter.id, adapter }, {
+        cwd, mode: 'exec', prompt: 'deploy', timeoutMs: 5000, harnessApprovals: { claude: 'auto' },
+        interact: async req => {
+          assert.equal(req.kind, 'question');
+          return { answers: { 'Target env?': ['Staging'] } };
+        },
+      });
+      assert.equal(auto.ok, true, auto.error);
+      assert.equal(JSON.parse(auto.text).bash.behavior, 'allow');
+      assert.deepEqual(JSON.parse(auto.text).ask.updatedInput.answers, { 'Target env?': 'Staging' });
     });
   });
 
@@ -356,10 +378,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     update({ sessionUpdate: 'tool_call', ...toolCall, status: 'pending' });
     send({ id: 'perm-1', method: 'session/request_permission', params: {
       toolCall: { toolCallId: toolCall.toolCallId },
-      options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }],
+      options: [{ optionId: 'deny', name: 'Deny', kind: 'reject_once' }, { optionId: 'persist', name: 'Always', kind: 'allow_always' },
+        { optionId: 'choice-3', name: 'Allow', kind: 'allow_once' }],
     } });
   } else if (req.id === 'perm-1') {
-    const allowed = req.result.outcome.optionId === 'allow';
+    const allowed = req.result.outcome.optionId === 'choice-3';
     update({ sessionUpdate: 'tool_call_update', toolCallId: 'call-1', status: allowed ? 'completed' : 'failed' });
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: allowed ? 'item.txt' : 'Access denied' } });
     send({ id: promptId, result: { stopReason: 'end_turn' } });
@@ -371,7 +394,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         let prompt;
         const result = await runOne({ id: adapter.id, adapter, model: 'custom-model' }, {
           cwd, mode: 'ask', prompt: 'Inspect src', timeoutMs: 5000,
-          interact: async (request) => { prompt = request; return { optionId: allowed ? 'allow' : 'deny' }; },
+          interact: async (request) => { prompt = request; return { optionId: allowed ? 'choice-3' : 'deny' }; },
         });
         assert.equal(result.status, 'succeeded');
         assert.equal(prompt.detail, 'Get-ChildItem src');
@@ -381,6 +404,12 @@ for await (const line of createInterface({ input: process.stdin })) {
           ...(!allowed && { error: '用户拒绝了此操作' }),
         }]);
       }
+      const record = await startComparison({
+        cwd, targets: [{ id: 'alias', label: 'Alias', adapter, model: 'custom-model' }],
+        selected: ['alias'], manualSelection: true, synthesize: false, question: 'Inspect src',
+        config: { memoryReport: false, harnessApprovals: { 'gemini-pro': 'auto' } },
+      }).done;
+      assert.equal(record.results[0].text, 'item.txt', record.results[0].error);
     });
   });
 

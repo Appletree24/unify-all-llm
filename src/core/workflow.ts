@@ -19,7 +19,7 @@ import { nativeConversation, type NativeConversation } from './native-conversati
 import type { CacheContext } from './cache-monitor.js';
 import { anonymize, appendConversationAnswer, buildApiMessages, buildConversationPrompt, buildExecPrompt, buildPlanInput, buildSynthesisInput, buildSynthesisInstructions, buildTurnUserContent, extractFinalPlan, synthesisFormatter } from './synth.js';
 import { confirmedExcerpts, decideSourceCheck, sourceCheckPrompt, sourceCheckRequest, type SourceCheck } from './source-check.js';
-import { appendToolUse, httpMessages, snapshotTarget, type ChatMessage, type InteractionHandler, type InteractionRequest, type InteractionResponse, type ModelTarget, type PendingInteraction, type ProviderEvent, type RunResult, type TargetSnapshot } from './types.js';
+import { appendToolUse, httpMessages, snapshotTarget, type ChatMessage, type InteractionHandler, type InteractionRequest, type InteractionResponse, type ModelTarget, type PendingInteraction, type ProviderEvent, type RunResult, type RunTiming, type TargetSnapshot } from './types.js';
 import { defaultTargetIds, detectTargets } from './targets.js';
 import { memoryReportMarker, requestMemoryReport } from '../memory/report.js';
 import { canReceiveUserMemory, formatMemoryUpdateDelta, formatSharedMemoryPrompt, resolveSharedMemory, saveMemorySnapshots, type MemorySnapshot, type ResolvedSharedMemory } from '../memory/shared.js';
@@ -28,6 +28,7 @@ type Scope = CallRecord['scope'];
 export type WorkflowEvent =
   | { type: 'stage'; turnId: string; stage: RunRecord['status']; targets: TargetSnapshot[] }
   | { type: 'call'; turnId: string; callId: string; scope: Scope; target: TargetSnapshot }
+  | { type: 'timing'; turnId: string; callId: string; scope: Scope; targetId: string; timing: RunTiming }
   | { type: 'provider'; turnId: string; callId: string; scope: Scope; targetId: string; event: ProviderEvent }
   | { type: 'interaction'; turnId: string; callId: string; scope: Scope; targetId: string; targetLabel: string; request: PendingInteraction }
   | { type: 'interaction-resolved'; turnId: string; callId: string; interactionId: string }
@@ -93,7 +94,7 @@ interface PreparedInput {
 }
 
 /**
- * Strip personal user-memory text before writing to project `.unify/runs/<id>/run.json`.
+ * Strip personal user-memory text before journaling a call.
  * Exact replay reconstructs the system message byte-for-byte from `<home>/.unify/memory-snapshots/`.
  */
 function sanitizeMessagesForRun(messages: ChatMessage[] | undefined, includesUserMemory?: boolean): ChatMessage[] | undefined {
@@ -314,6 +315,11 @@ class Journal {
   begin(call: CallRecord): void {
     this.emit({ type: 'call', turnId: this.record.id, callId: call.id, scope: call.scope, target: call.target });
   }
+  updateTiming(call: CallRecord, timing: RunTiming): void {
+    Object.assign(call.result, timing);
+    this.checkpoint();
+    this.emit({ type: 'timing', turnId: this.record.id, callId: call.id, scope: call.scope, targetId: call.target.id, timing });
+  }
   event(call: CallRecord, event: ProviderEvent): void {
     if (event.type === 'delta') call.result.text += event.text;
     else if (event.type === 'reasoning') call.result.reasoning += event.text;
@@ -346,13 +352,16 @@ class Journal {
     const fork = typeof input !== 'string' && input.forkFromAnswer && target.adapter.nativeConversation
       ? nativeConversation(this.opts.cwd, this.opts.home, target, this.record.sessionId, call.id,
         call.input.turnPrompt ?? call.input.prompt, input.forkFromAnswer, true) : undefined;
+    const interactiveScope = !['source-check', 'dispute-assessment', 'advisor', 'advisor-revision'].includes(scope);
     Object.assign(call.result, await runOne(target, {
       ...call.input, harnesses: this.opts.harnesses, sessionId: this.record.sessionId,
       cache: { ...this.cacheContext(call), expectedNative: !!fork },
       conversation: fork?.request.resumeId ? fork : undefined,
       messages: this.messagesFor(call.id),
       memoryReportMarker: call.input.memoryReportMarker,
-      interact: ['source-check', 'dispute-assessment', 'advisor', 'advisor-revision'].includes(scope) ? undefined : this.interactorFor(call),
+      interact: interactiveScope ? this.interactorFor(call) : undefined,
+      harnessApprovals: interactiveScope ? this.opts.config.harnessApprovals : undefined,
+      onTiming: (_id, timing) => this.updateTiming(call, timing),
       runId: call.id, signal: this.ctl.signal, onEvent: (_id, event) => this.event(call, event),
     }));
     this.checkpoint();
@@ -735,7 +744,7 @@ export function startComparison(opts: ComparisonOptions): WorkflowHandle {
     const mentionText = record.input.expandFileMentions === false ? '' : record.question;
     const materials = record.input.materials ?? [];
     const materialContext = materials.map(m => [
-      '输入材料 ' + m.name, '项目内原件 ' + m.file, m.note && '用户说明 ' + m.note,
+      '输入材料 ' + m.name, '原件路径 ' + m.file, m.note && '用户说明 ' + m.note,
       m.extraction, m.text,
     ].filter(Boolean).join('\n')).join('\n\n');
 
@@ -878,10 +887,12 @@ export function startComparison(opts: ComparisonOptions): WorkflowHandle {
     for (const call of calls.values()) journal.begin(call);
     if (targets.length) await fanOut(targets, {
       harnesses: opts.harnesses, sessionId: record.sessionId,
+      harnessApprovals: opts.config.harnessApprovals,
       prompt: record.input.prompt, prompts, messagesByTarget, reportMarkers, interactionsByTarget, conversations, cwd: opts.cwd, mode: 'ask', timeoutMs, concurrency: opts.config.concurrency ?? 3,
       signal: journal.ctl.signal, targetSignals: new Map([...controls].map(([id, c]) => [id, c.signal])),
       runIds: new Map([...calls].map(([id, c]) => [id, c.id])),
       cacheByTarget: new Map([...calls].map(([id, c]) => [id, journal.cacheContext(c)])),
+      onTiming: (id, timing) => journal.updateTiming(calls.get(id)!, timing),
       onEvent: (id, event) => journal.event(calls.get(id)!, event),
       onResult: (result) => { Object.assign(calls.get(result.targetId)!.result, result); journal.checkpoint(); },
     });

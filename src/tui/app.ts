@@ -22,7 +22,7 @@ import { HistoryView, historyEntries } from './history.js';
 import { Picker } from './picker.js';
 import { MobileShare, mobileNetworks } from '../mobile/share.js';
 import { ShareView } from './share-view.js';
-import type { ModelTarget, ProviderEvent, RunResult } from '../core/types.js';
+import { elapsedMs, setClockRunning, type ModelTarget, type ProviderEvent, type RunResult, type RunTiming } from '../core/types.js';
 import { chooseExecutor, selectPlan, startComparison, startExecution, type WorkflowEvent, type WorkflowHandle } from '../core/workflow.js';
 import { defaultContext } from '../memory/scan.js';
 import { formatMemoryReferences } from '../memory/report.js';
@@ -78,8 +78,7 @@ interface Pane {
   status: 'run' | 'ok' | 'err' | 'cancelled' | 'timed_out';
   error?: string;
   tool?: string;
-  start: number;
-  end?: number;
+  timing: RunTiming;
   scroll: number;
   follow: boolean;
   viewH: number;
@@ -146,7 +145,7 @@ export class App {
   /** Messages submitted while a turn is running; sent in order once it ends. */
   private queue: string[] = [];
   private userCancel = false;
-  private busySince = 0;
+  private busyTiming: RunTiming = { durationMs: 0 };
   private quitArmed = 0;
   private help = false;
   private tokens = { input: 0, output: 0 };
@@ -292,7 +291,7 @@ export class App {
 
   private newPane(targetId: string, kind: Pane['kind'], title: string, color: string): Pane {
     const id = kind === 'answer' ? `a:${targetId}` : kind;
-    return { id, targetId, kind, title, color, text: '', reasoning: '', status: 'run', start: Date.now(), scroll: 0, follow: true, viewH: 1, maxScroll: 0 };
+    return { id, targetId, kind, title, color, text: '', reasoning: '', status: 'run', timing: { durationMs: 0 }, scroll: 0, follow: true, viewH: 1, maxScroll: 0 };
   }
 
   private apply(p: Pane, ev: ProviderEvent): void {
@@ -310,7 +309,6 @@ export class App {
       }
     } else if (ev.type === 'done') {
       p.status = 'ok';
-      p.end = Date.now();
       p.tool = undefined;
       if (p.kind !== 'exec' && ev.text) p.text = ev.text; // the final answer, without tool-use chatter
       p.text += formatMemoryReferences(ev.memoryReferences);
@@ -321,7 +319,6 @@ export class App {
       }
     } else if (ev.type === 'error') {
       p.status = ev.status === 'cancelled' || ev.status === 'timed_out' ? ev.status : 'err';
-      p.end = Date.now();
       p.error = ev.message;
     }
     this.requestRender();
@@ -336,12 +333,18 @@ export class App {
     return this.sources.at(-1);
   }
 
-  private handleInteraction(ev: WorkflowEvent): boolean {
-    if (ev.type === 'interaction') {
-      const paneId = ev.scope === 'answer' ? `a:${ev.targetId}`
-        : ev.scope === 'exec' || ev.scope === 'result-review' || ev.scope === 'report' ? 'exec' : 'synth';
+  private handleCallState(ev: WorkflowEvent, record: RunRecord): boolean {
+    if (ev.type === 'timing') {
+      this.busyTiming = setClockRunning(this.busyTiming, record.calls.some(call => call.result.runningSince !== undefined));
+      const id = this.callPaneId(ev.scope, ev.targetId);
+      const pane = id && this.findPane(id);
+      if (pane) pane.timing = ev.timing;
+    } else if (ev.type === 'interaction') {
+      const paneId = this.callPaneId(ev.scope, ev.targetId);
+      if (!paneId) return false;
       if (ev.scope === 'decision' && !this.synth) {
         this.synth = this.newPane(ev.targetId, 'synth', `决策 · ${ev.targetLabel}`, this.colorOf(ev.targetId));
+        this.synth.timing = record.calls.find(c => c.id === ev.callId)!.result;
       }
       const item = new InteractionView(ev.turnId, paneId, ev.targetLabel, ev.request);
       this.interactions.push(item);
@@ -358,8 +361,16 @@ export class App {
     return true;
   }
 
+  private callPaneId(scope: RunRecord['calls'][number]['scope'], targetId: string): string | undefined {
+    switch (scope) {
+      case 'answer': return `a:${targetId}`;
+      case 'decision': case 'synthesis': case 'plan-review': return 'synth';
+      case 'exec': case 'result-review': case 'report': return 'exec';
+    }
+  }
+
   private workflowEvent(ev: WorkflowEvent, record: RunRecord): void {
-    if (this.handleInteraction(ev)) return;
+    if (this.handleCallState(ev, record)) return;
     if (ev.type === 'stage' && ev.stage === 'answering') {
       this.synth = undefined;
       this.panes = [...record.results.map(r => this.restoredPane(record, r, 'answer', '')),
@@ -368,7 +379,8 @@ export class App {
       this.synth = this.newPane(ev.target.id, 'synth', `${ev.scope === 'plan-review' ? '方案复核' : '汇总'} · ${ev.target.label}`, GOLD);
       if (ev.scope === 'synthesis') this.synth.synthesis = synthesisText(record);
     } else if (ev.type === 'provider') {
-      const pane = ev.scope === 'answer' ? this.panes.find((p) => p.id === `a:${ev.targetId}`) : ev.scope === 'synthesis' || ev.scope === 'plan-review' ? this.synth : ev.scope === 'exec' ? this.exec : undefined;
+      const id = this.callPaneId(ev.scope, ev.targetId);
+      const pane = id && this.findPane(id);
       if (pane) this.apply(pane, ev.event);
     } else if (ev.type === 'notice') this.say(ev.message);
     this.requestRender();
@@ -490,7 +502,7 @@ export class App {
         cwd: this.cwd, config: this.cfg, targets: this.all, executor, source, from, signal: ctl.signal, interactive: true,
         onEvent: (ev, record) => {
           this.share?.update(record);
-          if (this.handleInteraction(ev)) return;
+          if (this.handleCallState(ev, record)) return;
           if (ev.type === 'call' && (ev.scope === 'result-review' || ev.scope === 'report')) {
             const stage = ev.scope === 'report' ? '结果汇报' : '实施复核';
             this.exec = this.newPane(ev.target.id, 'exec', `${stage} · ${ev.target.label}`, GOLD);
@@ -531,7 +543,7 @@ export class App {
 
   private begin(): void {
     this.busy = true;
-    this.busySince = Date.now();
+    this.busyTiming = { durationMs: 0 };
     this.userCancel = false;
   }
 
@@ -853,7 +865,6 @@ export class App {
     const pane = this.newPane(advisor.reviewer ?? '', 'synth', '顾问复核', GOLD);
     pane.text = advisorText(advisor);
     pane.status = advisor.status === 'failed' ? 'err' : 'ok';
-    pane.end = pane.start;
     pane.follow = false;
     return pane;
   }
@@ -868,8 +879,7 @@ export class App {
     pane.reasoning = result.reasoning;
     pane.status = result.ok ? 'ok' : result.status === 'cancelled' || result.status === 'timed_out' ? result.status : 'err';
     pane.error = result.error;
-    pane.start = 0;
-    pane.end = result.durationMs ?? 0;
+    pane.timing = { durationMs: result.durationMs };
     pane.follow = false;
     return pane;
   }
@@ -1396,17 +1406,14 @@ export class App {
     const x = k.x ?? -1;
     const y = k.y ?? -1;
     const hit = this.paneAt({ x, y });
-    if (hit?.interaction && y >= hit.interaction.top && y < hit.y + hit.h - 1 && this.interactions.includes(hit.interaction.item)) {
-      const { item } = hit.interaction;
-      if (k.name === 'click') {
-        this.prompt = item;
-        this.render();
-      } else item.handleKey(k);
-      return;
-    }
+    const card = hit?.interaction && y >= hit.interaction.top && y < hit.y + hit.h - 1 && this.interactions.includes(hit.interaction.item)
+      ? hit.interaction.item : undefined;
     if (k.name === 'click') {
       if (this.confirm) return;
-      this.prompt = undefined;
+      const selected = this.prompt;
+      this.prompt = card ?? (selected?.request.kind === 'approval' && selected.paneId === hit?.id ? selected
+        : this.interactions.find(item => item.paneId === hit?.id && item.request.kind === 'approval'));
+      if (this.prompt) return this.render();
       if (hit) {
         this.focus = hit.id;
         const ai = this.panes.findIndex((p) => p.id === hit.id);
@@ -1415,6 +1422,7 @@ export class App {
       return;
     }
     // The wheel scrolls whatever is under the pointer, without moving focus.
+    if (card) { card.handleKey(k); return; }
     const pane = hit ? this.findPane(hit.id) : (this.bottomPane() ?? this.panes[this.activeAnswer]);
     for (let n = 0; n < 3; n++) this.scrollPane(pane, k.name === 'wheelup' ? -1 : 1);
   }
@@ -1695,8 +1703,11 @@ export class App {
       // The decider does not answer; it is shown as the diamond that routes the others.
       const deciding = !graph && a.id === this.cfg.decider && !on && this.installed.get(a.id) === true;
       const color = deciding ? GOLD : on ? this.colorOf(a.id) : DIM;
+      const start = x;
       x = s.put(x, 0, !known ? SPIN[this.frame % 10] : deciding ? '◆' : on ? '●' : '○', color);
       x = s.put(x + 1, 0, deciding ? `${a.label} 决策` : a.label, color) + 2;
+      const pending = this.interactions.find(item => item.request.kind === 'approval' && this.findPane(item.paneId)?.targetId === a.id);
+      if (pending) this.rects.push({ id: pending.paneId, x: start, y: 0, w: x - 2 - start, h: 1 });
     }
     if (this.question) {
       s.put(1, 1, '❯', GOLD);
@@ -1796,7 +1807,7 @@ export class App {
       const stage = this.exec?.status === 'run' ? '实施中' : this.synth?.status === 'run' ? '汇总中' : this.panes.length ? `回答中 ${done}/${this.panes.length}` : '准备中';
       let x = s.put(1, y, SPIN[this.frame % 10], GOLD);
       x = s.put(x + 1, y, stage, '1');
-      s.put(x + 1, y, truncate(`${Math.floor((Date.now() - this.busySince) / 1000)}s · Esc 中断${this.queue.length ? ` · ${this.queue.length} 条排队` : ''}`, s.cols - x - 2), DIM);
+      s.put(x + 1, y, truncate(`${Math.floor(elapsedMs(this.busyTiming) / 1000)}s · Esc 中断${this.queue.length ? ` · ${this.queue.length} 条排队` : ''}`, s.cols - x - 2), DIM);
       return;
     }
     if (homeX !== undefined) return;
@@ -2016,7 +2027,7 @@ export class App {
     }
 
     // title
-    const elapsed = secs((p.end ?? Date.now()) - p.start);
+    const elapsed = secs(elapsedMs(p.timing));
     const icon = p.status === 'run' ? SPIN[this.frame % 10] : p.status === 'ok' ? (p.kind === 'answer' ? '●' : '✦') : '✗';
     const status =
       p.status === 'run'

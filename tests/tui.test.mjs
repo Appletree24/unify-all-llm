@@ -253,6 +253,31 @@ function clickText(app, label, offset = 0) {
   app.handleKey({ name: 'mouseup', x, y });
 }
 
+test('Harness permissions are saved per provider in user settings and can be switched back', async t => {
+  const cwd = workspace(t), home = workspace(t);
+  const savedHome = process.env[homeEnv];
+  process.env[homeEnv] = home;
+  t.after(() => {
+    if (savedHome === undefined) delete process.env[homeEnv];
+    else process.env[homeEnv] = savedHome;
+  });
+  const project = { targets: { alias: { provider: 'codex' } }, harnessApprovals: { claude: 'auto' } };
+  writeFileSync(join(cwd, 'unify.config.json'), JSON.stringify(project));
+  const cfg = loadConfig(cwd);
+  const app = new App({ cols: () => 120, rows: () => 30, write() {} }, cwd, cfg, Object.values(buildRegistry(cfg)));
+  t.after(() => app.dispose());
+  submit(app, '/settings');
+  clickText(app, 'Harness 工具授权');
+  assert.match(screen(app), /Claude[^\n]*逐次确认/);
+  assert.doesNotMatch(screen(app), /deepseek|alias/i);
+  clickText(app, 'Codex');
+  assert.match(screen(app), /Codex[^\n]*自动批准/);
+  assert.deepEqual(loadConfig(cwd).harnessApprovals, { codex: 'auto' });
+  app.handleKey({ name: 'enter' });
+  assert.equal(loadConfig(cwd).harnessApprovals?.codex, undefined);
+  assert.deepEqual(JSON.parse(readFileSync(join(cwd, 'unify.config.json'))), project);
+});
+
 test('TUI lets an existing none setting switch to default without marking default as already active', async t => {
   const cwd = workspace(t);
   const savedHome = process.env[homeEnv];
@@ -284,6 +309,8 @@ test('TUI lets an existing none setting switch to default without marking defaul
 });
 
 test('TUI keeps Gemini Pro approvals inside its pane and preserves a follow-up draft', { timeout: 5000 }, async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
   let ready = deferred(), requestApproval = deferred();
   let cols = 100, rows = 22;
   const peerStreamed = deferred(), requestPeerApproval = deferred(), peerReady = deferred(), peerDecision = deferred();
@@ -310,16 +337,19 @@ test('TUI keeps Gemini Pro approvals inside its pane and preserves a follow-up d
     });
     ready.resolve();
     const decision = await response;
+    now += 1000;
     yield { type: 'done', text: decision.cancelled ? 'CANCELLED' : `DECISION ${decision.optionId}` };
   }, { askPolicy: 'provider-plan', exec: false });
   gemini.label = 'Gemini Pro';
-  const app = new App({ cols: () => cols, rows: () => rows, write() {} }, workspace(t),
+  const cwd = workspace(t);
+  const app = new App({ cols: () => cols, rows: () => rows, write() {} }, cwd,
     { providers: [other.id, gemini.id], synthesizer: other.id }, [other, gemini]);
   t.after(() => app.dispose());
   await app.init();
 
   submit(app, 'First request');
   await peerStreamed.promise;
+  now += 2000;
   requestApproval.resolve();
   await ready.promise;
   const initial = app.snapshot();
@@ -332,10 +362,14 @@ test('TUI keeps Gemini Pro approvals inside its pane and preserves a follow-up d
   assert.match(initial[allowRow + 1], /❯ Deny/);
   assert.match(initial.join('\n'), /↑↓ 选择 · Enter 确认/);
 
+  now += 5000;
+  assert.match(screen(app), /ALPHA +7\.0s[^\n]+Gemini Pro +2\.0s/);
   requestPeerApproval.resolve();
   await peerReady.promise;
+  now += 3000;
+  assert.match(screen(app), /ALPHA +7\.0s[^\n]+Gemini Pro +2\.0s/);
   assert.match(screen(app), /read alpha\.txt[\s\S]*node -p 1\+1[\s\S]*Ctrl\+G 下一项/);
-  app.handleKey({ name: 'ctrl+g' });
+  clickText(app, 'ALPHA OUTPUT');
   app.handleKey({ name: 'up' });
   assert.match(screen(app), /❯ 允许/);
   app.handleKey({ name: 'down' });
@@ -348,6 +382,8 @@ test('TUI keeps Gemini Pro approvals inside its pane and preserves a follow-up d
   app.handleKey({ name: 'enter' });
   await app.waitForIdle();
   assert.match(screen(app), /DECISION allow/);
+  assert.match(screen(app), /Gemini Pro +3\.0s/);
+  assert.equal(loadRun(cwd).results.find(r => r.targetId === gemini.id).durationMs, 3000);
 
   ready = deferred();
   requestApproval = deferred();
@@ -356,7 +392,7 @@ test('TUI keeps Gemini Pro approvals inside its pane and preserves a follow-up d
   requestApproval.resolve();
   await ready.promise;
   assert.match(screen(app), /Gemini Pro 请求权限确认[\s\S]*Ctrl\+G 回答[\s\S]*follow-up draft/);
-  app.handleKey({ name: 'ctrl+g' });
+  clickText(app, 'Gemini Pro');
   assert.match(screen(app), /Gemini Pro 请求权限确认[\s\S]*❯ Deny[\s\S]*↑↓ 选择[\s\S]*follow-up draft/);
   app.handleKey({ name: 'up' });
   app.handleKey({ name: 'tab' });

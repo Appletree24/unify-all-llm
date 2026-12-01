@@ -1,11 +1,11 @@
 import { join } from 'node:path';
 import { readJson } from './config.js';
-import { listRunIds, loadRun, type RunRecord } from './store.js';
+import { listRunIds, loadRun, runDir, type RunRecord } from './store.js';
 import { runningStatus, SESSION_TITLE_LIMIT } from './types.js';
 export { runningStatus } from './types.js';
 
 export function sessionSettingsPath(cwd: string, first: RunRecord): string {
-  return join(cwd, '.unify', 'runs', first.id, 'desktop-session.json');
+  return join(runDir(cwd, first.id), 'desktop-session.json');
 }
 
 export function readSessionSettings(cwd: string, first: RunRecord) {

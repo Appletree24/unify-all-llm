@@ -117,6 +117,7 @@ const INTERACT_PREFIX = '__UNIFY_INTERACT__:';
 function commandAdapter(id: string, c: Extract<CustomProviderConfig, { type: 'command' }>): ProviderAdapter {
   return {
     id,
+    supportsApprovals: c.interactive === true,
     label: c.label ?? id,
     capabilities: { askPolicy: 'unrestricted-command', exec: false },
     async detect(signal) {

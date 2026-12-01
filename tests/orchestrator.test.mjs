@@ -49,6 +49,42 @@ test('cancellation, timeout and non-cooperating generators have bounded completi
   assert.ok(Date.now() - before < 1500);
 });
 
+test('overlapping user prompts pause one clock until the last reply or cancellation', async (t) => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  for (const cancel of [false, true]) {
+    const first = deferred(), second = deferred(), requested = deferred(), firstAnswered = deferred();
+    const ctl = new AbortController();
+    const model = target('model', async function* (req) {
+      now += 200;
+      const a = req.interact({ kind: 'approval', title: 'A' });
+      now += 1000;
+      const b = req.interact({ kind: 'input', title: 'B' });
+      requested.resolve();
+      await a;
+      firstAnswered.resolve();
+      await b;
+      now += 300;
+      yield { type: 'done', text: 'finished' };
+    });
+    const run = runOne(model, options(workspace(t), {
+      interact: req => req.title === 'A' ? first.promise : second.promise,
+      signal: ctl.signal, cleanupMs: 0,
+    }));
+    await requested.promise;
+    now += 2000;
+    first.resolve({});
+    await firstAnswered.promise;
+    now += 4000;
+    if (cancel) ctl.abort();
+    else second.resolve({});
+    const result = await run;
+    assert.equal(result.status, cancel ? 'cancelled' : 'succeeded');
+    assert.equal(result.durationMs, cancel ? 200 : 500);
+    second.resolve({});
+  }
+});
+
 test('bounded workers preserve order and isolate failures', async (t) => {
   let active = 0;
   let peak = 0;

@@ -1,3 +1,4 @@
+import { projectStateDir } from './project-state.js';
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -22,7 +23,7 @@ const variant = z.object({ from: z.string(), state: z.enum(['pending', 'running'
 const manifest = z.object({ id: z.uuid(), turn: z.string(), executor: z.string(), base: z.string(), check: z.string(),
   variants: z.array(variant).length(2), finished: z.boolean(), applied: z.number().int().min(1).max(2).optional() });
 type Trial = z.infer<typeof manifest>;
-const dirFor = (cwd: string, id: string) => join(cwd, '.unify', 'trials', z.uuid().parse(id));
+const dirFor = (cwd: string, id: string) => join(projectStateDir(cwd), 'trials', z.uuid().parse(id));
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const message = (err: unknown) => err instanceof Error ? err.message : String(err);
 // Keep project journals out of both the baseline and the candidate patches.
@@ -71,7 +72,7 @@ export async function runTrial(cwd: string, source: RunRecord, from: string[], e
     const id = randomUUID(), dir = dirFor(cwd, id);
     const trial: Trial = { id, turn: source.id, base, executor: executor.id, check, finished: false, variants: from.map(target =>
       ({ from: target, state: 'pending', files: [], log: '' })) };
-    mkdirSync(dir, { recursive: true });
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
     const save = () => atomicWrite(join(dir, 'trial.json'), JSON.stringify(trial, null, 2));
     save();
     progress?.(id);

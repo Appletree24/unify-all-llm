@@ -34,7 +34,7 @@ function optionsFor(raw: unknown): InteractionOption[] {
     if (!id) return [];
     const kind = option.kind;
     const tone = kind === 'allow_once' ? 'primary' : kind === 'reject_once' || kind === 'reject_always' ? 'danger' : 'secondary';
-    return [{ id, label: text(option.name) ?? id, tone }];
+    return [{ id, label: text(option.name) ?? id, tone, kind }];
   });
 }
 

@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startComparison, startExecution } from '../dist/core/workflow.js';
-import { loadRun } from '../dist/core/store.js';
+import { loadRun, runDir } from '../dist/core/store.js';
 import { mergeConfig, parseConfig } from '../dist/core/config.js';
 import { buildSynthesisPrompt } from '../dist/core/synth.js';
 import { customAdapter } from '../dist/providers/custom.js';
@@ -92,8 +92,8 @@ test('Phase 1: API targets receive frozen shared memory, append-only history, ex
   assert.match(seenCustom[0].messages[0].content, /必须使用 pnpm/);
   assert.doesNotMatch(seenCustom[0].messages[0].content, /个人隐私偏好/);
 
-  // Personal user memory text must NEVER be persisted inside project `.unify/runs/<id>/run.json`
-  const runJson = readFileSync(join(cwd, '.unify', 'runs', turn1.id, 'run.json'), 'utf8');
+  // Personal user memory text must NEVER be persisted inside the run journal
+  const runJson = readFileSync(join(runDir(cwd, turn1.id), 'run.json'), 'utf8');
   assert.doesNotMatch(runJson, /个人隐私偏好/);
   assert.ok(existsSync(join(home, '.unify', 'memory-snapshots')));
 

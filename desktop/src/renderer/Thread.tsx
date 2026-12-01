@@ -1,4 +1,5 @@
 import { advisorText } from '../../../src/core/advisor.js';
+import { elapsedMs } from '../../../src/core/types.js';
 import { effortLabel } from '../../../src/providers/effort.js';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import { synthesisFormatter } from '../../../src/core/synth.js';
@@ -17,9 +18,6 @@ import type { MaterialSelection } from '../shared/api.js';
 import { CollectQuestionsButton, FollowUpQuestions, LiveQuestions, type PendingInteractionItem, type Respond } from './QuestionPanel.js';
 
 type CardKind = 'answer' | 'synthesis' | 'exec' | 'plan-review' | 'result-review' | 'report';
-
-/** When each call was first seen running, for elapsed-time labels. */
-const firstSeen = new Map<string, number>();
 
 export interface FollowUpChoice {
   turnId: string;
@@ -84,15 +82,15 @@ export function Card({ record, result, kind, showReasoning, interactions, action
   const error = result.error ?? (emptyAnswer ? '模型已结束，但没有返回回答正文' : undefined);
   const running = status === 'running';
   const needsInput = !!interactions?.length;
-  const now = useTicker(running);
-  if (running && !firstSeen.has(result.runId)) firstSeen.set(result.runId, Date.now());
+  const approval = interactions?.find(item => item.request.kind === 'approval');
+  const now = useTicker(running && result.runningSince !== undefined);
   const call = record.calls.find((c) => c.id === result.runId);
   const target = call?.target ?? record.targets.find((t) => t.id === result.targetId);
   const prefix = { answer: '', synthesis: '汇总', exec: '实施', 'plan-review': '方案复核', 'result-review': '实施复核', report: roleNames.report }[kind];
   const label = (prefix ? prefix + ' · ' : '') + (target?.label ?? result.targetId);
   const canAnnotate = !isReviewOrReport(kind);
   const meta = [result.model, result.reasoningEffort && effortLabel(result.reasoningEffort, '思考 ')].filter(Boolean).join(' · ');
-  const elapsed = running ? now - (firstSeen.get(result.runId) ?? now) : result.durationMs;
+  const elapsed = elapsedMs(result, now);
   const turnRunning = isActive(record);
 
   const body = useRef<HTMLDivElement>(null);
@@ -129,6 +127,10 @@ export function Card({ record, result, kind, showReasoning, interactions, action
 
   return (
     <article id={zoomed ? undefined : 'call-' + result.runId} className={`card ${kind} ${status}${needsInput ? ' needs-input' : ''}${zoomed ? ' zoomed' : ''}`}
+      onClick={approval ? event => {
+        if ((event.target as Element).closest('a, button, input, summary, [role="button"]') || window.getSelection()?.type === 'Range') return;
+        actions.openInteraction(approval);
+      } : undefined}
       style={{ '--h': hue(result.targetId), '--stagger': stagger } as CSSProperties}>
       <span className="card-activity" aria-hidden="true" />
       <header>
@@ -139,7 +141,7 @@ export function Card({ record, result, kind, showReasoning, interactions, action
         </div>
         <span className={`status ${needsInput ? 'waiting-input' : status}`}>
           {needsInput ? <Icon name="alert" size={12} /> : running ? <Spinner /> : null}
-          {needsInput ? '等待交互' : running ? seconds(elapsed) : `${statusText[status]}${result.durationMs ? ` · ${seconds(result.durationMs)}` : ''}`}
+          {needsInput ? `等待交互 · ${seconds(elapsed)}` : running ? seconds(elapsed) : `${statusText[status]}${result.durationMs ? ` · ${seconds(result.durationMs)}` : ''}`}
         </span>
       </header>
       <div
@@ -206,8 +208,8 @@ export function Card({ record, result, kind, showReasoning, interactions, action
         ) : result.text ? (
           kind === 'synthesis' ? <SynthesisMarkdown record={record} text={result.text} /> : <Markdown text={text} />
         ) : !running && !error ? <p className="empty">没有输出</p> : null}
-        {interactions?.length ? <button type="button" className="btn" onClick={() => actions.openInteraction(interactions[0])}>
-          查看待处理问题
+        {interactions?.length ? <button type="button" className="btn" onClick={() => actions.openInteraction(approval ?? interactions[0])}>
+          {approval ? '处理权限请求' : '查看待处理问题'}
         </button> : null}
         {error && <div className="error"><Icon name="alert" size={14} /><span>{error}</span></div>}
       </div>

@@ -5,7 +5,7 @@ import { interpretAttempt, readStudy } from '../../../src/bench/study.js';
 import { loadRun } from '../../../src/core/store.js';
 import { routingModeSchema } from '../../../src/core/config.js';
 import { readCacheReport } from '../../../src/core/cache-monitor.js';
-import { clearMaterials, discardMaterial, stageMaterial } from './materials.js';
+import { clearMaterials, discardMaterial, savedMaterialPath, stageMaterial } from './materials.js';
 import type { MenuItemConstructorOptions } from 'electron';
 import { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, Menu, nativeTheme, Notification, screen, shell } from 'electron';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -299,8 +299,8 @@ const api: UnifyApi = {
   async revealMaterial(cwd, turn, index) {
     const ws = currentWorkspace(cwd);
     const item = loadRun(ws.cwd, turn).input.materials?.[index];
-    if (!item || !/^\.unify\/materials\/[a-f0-9]{64}\/[^/\\]+$/.test(item.file)) throw new Error('找不到材料');
-    shell.showItemInFolder(join(ws.cwd, item.file));
+    if (!item) throw new Error('找不到材料');
+    shell.showItemInFolder(savedMaterialPath(ws.cwd, item.file));
   },
   async captureBench(cwd, turn, call, note, feedback) { return capture(currentWorkspace(cwd).cwd, turn, call, note, feedback); },
   async benchRework(cwd) { return recentRework(currentWorkspace(cwd).cwd); },

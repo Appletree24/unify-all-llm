@@ -11,7 +11,7 @@ import { parseArgs } from 'node:util';
 import { loadConfig, parseConfig, routingModeSchema, timeoutMillis } from './core/config.js';
 import { advisorText } from './core/advisor.js';
 import { routingNotice } from './core/routing.js';
-import { latestComparison, listRunIds, loadRun, type CallRecord, type RunRecord } from './core/store.js';
+import { latestComparison, listRunIds, loadRun, runDir, type CallRecord, type RunRecord } from './core/store.js';
 import { synthesisFormatter } from './core/synth.js';
 import { detectTargets } from './core/targets.js';
 import type { InteractionResponse, PendingInteraction } from './core/types.js';
@@ -113,6 +113,10 @@ function renderer(json: boolean, reasoning = false) {
         'advisor-revision': '复核后修订', synthesis: '汇总', exec: '实施', 'plan-review': '方案复核', 'result-review': '实施复核', report: roleNames.report,
     };
     const render = (event: WorkflowEvent) => {
+        if (event.type === 'timing') {
+            if (event.scope === 'answer') view?.setTiming(event.targetId, event.timing);
+            return;
+        }
         if (json) { process.stdout.write(JSON.stringify({ schemaVersion: 2, ...event }) + '\n'); return; }
         if (event.type === 'stage' && event.stage === 'answering') {
             view = new FanOutView(Object.fromEntries(event.targets.map((t) => [t.id, t.label])));
@@ -129,7 +133,7 @@ function renderer(json: boolean, reasoning = false) {
                 streamEvent(event.event, reasoning);
             }
         } else if (event.type === 'notice') process.stdout.write(dim(event.message) + '\n');
-        else if (event.type === 'end') process.stdout.write(dim(`已保存: ${event.turnId} · ${event.status}`) + '\n');
+        else if (event.type === 'end') process.stdout.write(dim(`已保存到 ${runDir(cwd, event.turnId)} · ${event.status}`) + '\n');
     };
     return {
         event(event: WorkflowEvent) {

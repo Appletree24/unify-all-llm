@@ -1,3 +1,4 @@
+import { projectStateDir } from '../dist/core/project-state.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -86,7 +87,7 @@ test('TUI handoff creates an editable draft and carries only its reviewed text i
   await app.waitForIdle();
   app.invalidate();
   assert.match(app.snapshot().join('\n'), /编辑交接单/);
-  const dir = join(cwd, '.unify', 'handoffs');
+  const dir = join(projectStateDir(cwd), 'handoffs');
   const name = readdirSync(dir)[0], id = name.slice(0,-3);
   assert.match(readHandoff(cwd, id).answer, /draft summary/);
   app.handleKey({ name: 'down' });

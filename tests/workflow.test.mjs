@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startComparison, startExecution, selectPlan, chooseExecutor } from '../dist/core/workflow.js';
-import { historyAfter, listRunIds, loadRun, newRunId } from '../dist/core/store.js';
+import { historyAfter, listRunIds, loadRun, newRunId, runDir } from '../dist/core/store.js';
 import { parseConfig } from '../dist/core/config.js';
+import { projectStateDir } from '../dist/core/project-state.js';
+import { readSessionSettings } from '../dist/core/sessions.js';
 import { buildRegistry } from '../dist/providers/index.js';
 import { extractFinalPlan, synthesisFormatter } from '../dist/core/synth.js';
 import { displaySynthesisEvents } from '../dist/ui/synthesis.js';
@@ -40,7 +42,7 @@ test('memory references stay with the reporting call, survive reload and are exc
   assert.equal(saved.results[1].memoryReferences, undefined);
   assert.equal(saved.synthesis.result.memoryReferences, undefined);
   assert.doesNotMatch(historyAfter(saved, undefined, 'reports').at(-1).answer, /TEST_PREFERENCE/);
-  const md = readFileSync(join(cwd, '.unify', 'runs', saved.id, 'answer-reports.md'), 'utf8');
+  const md = readFileSync(join(runDir(cwd, saved.id), 'answer-reports.md'), 'utf8');
   assert.match(md, /记忆依据（模型自报）[\s\S]*AGENTS\.md:8[\s\S]*TEST_PREFERENCE[\s\S]*选择了离线方案/);
 });
 
@@ -96,7 +98,7 @@ test('blind synthesis resolves shuffled references only for readers, including s
     assert.equal(events.filter((ev) => ev.type === type).map((ev) => ev.text).join(''), expected);
   }
   assert.equal(events.map((ev) => ev.text).join(''), expected.repeat(3));
-  assert.equal(readFileSync(join(cwd, '.unify', 'runs', run.id, 'synthesis.md'), 'utf8'), expected + '\n');
+  assert.equal(readFileSync(join(runDir(cwd, run.id), 'synthesis.md'), 'utf8'), expected + '\n');
   assert.equal(loadRun(cwd, run.id).synthesis.result.text, raw);
   assert.equal(selectPlan(run).text, expected);
   assert.equal(historyAfter(run)[0].answer, expected);
@@ -461,7 +463,7 @@ test('an additional opinion and deferred synthesis reuse independent answers and
 test('orphaned records expose interruption without rewriting history', async (t) => {
   const cwd = workspace(t);
   const run = await startComparison({ cwd, config: {}, question: 'Q', targets: [target('a', async function* () { yield { type: 'done', text: 'answer' }; })] }).done;
-  const path = join(cwd, '.unify', 'runs', run.id, 'run.json');
+  const path = join(runDir(cwd, run.id), 'run.json');
   const raw = JSON.parse(readFileSync(path, 'utf8'));
   raw.status = 'answering'; raw.owner = undefined;
   raw.results[0].status = 'running'; raw.results[0].ok = false;
@@ -493,7 +495,7 @@ test('storage failure stops queued work and prevents synthesis', async (t) => {
     onEvent(event) {
       if (event.type === 'provider' && event.event.type === 'delta' && !broken) {
         broken = true;
-        const path = join(cwd, '.unify', 'runs', event.turnId, 'run.json');
+        const path = join(runDir(cwd, event.turnId), 'run.json');
         rmSync(path);
         mkdirSync(path);
       }
@@ -535,7 +537,7 @@ test('availability detection receives cancellation before any model invocation',
   assert.equal((await h.done).status, 'cancelled');
 });
 
-test('legacy records remain readable and executable without rewriting the original', (t) => {
+test('legacy records and session settings are imported once, and continued turns leave the originals untouched', async (t) => {
   const cwd = workspace(t), id = '20261117-110000';
   const dir = join(cwd, '.unify', 'runs', id);
   mkdirSync(dir, { recursive: true });
@@ -543,8 +545,32 @@ test('legacy records remain readable and executable without rewriting the origin
     { provider: 'codex', ok: true, text: 'old plan', reasoning: '', durationMs: 1 },
   ] });
   writeFileSync(join(dir, 'run.json'), contents);
-  assert.equal(selectPlan(loadRun(cwd, id)).text, 'old plan');
+  writeFileSync(join(dir, 'desktop-session.json'), '{"title":"Old session","pinned":true}');
+  writeFileSync(join(cwd, '.unify', 'memory.md'), 'Project preference');
+  const old = loadRun(cwd, id);
+  assert.equal(selectPlan(old).text, 'old plan');
+  assert.deepEqual(readSessionSettings(cwd, old), { title: 'Old session', pinned: true });
+  assert.equal(existsSync(join(projectStateDir(cwd), 'memory.md')), false);
+  const answer = target('local', async function* () { yield { type: 'done', text: 'continued' }; });
+  const next = await startComparison({ cwd, config: {}, targets: [answer], previous: old, question: 'continue' }).done;
+  assert.equal(next.sessionId, id);
+  assert.equal(next.input.history[0].answer, 'old plan');
+  assert.deepEqual(readdirSync(join(cwd, '.unify', 'runs')), [id]);
   assert.equal(readFileSync(join(dir, 'run.json'), 'utf8'), contents);
+  rmSync(runDir(cwd, id), { recursive: true });
+  assert.deepEqual(listRunIds(cwd), [next.id]);
+});
+
+test('a text-model turn saves project memory snapshots outside the working directory', async t => {
+  const cwd = workspace(t);
+  writeFileSync(join(cwd, 'AGENTS.md'), 'Use the project formatter.');
+  const model = target('local', async function* () { yield { type: 'done', text: 'done' }; });
+  const result = await startComparison({ cwd, home: workspace(t), config: {}, question: 'hello', targets: [model] }).done;
+  assert.equal(result.status, 'completed');
+  const [item] = result.input.memorySnapshot.items;
+  const snapshot = join(projectStateDir(cwd), 'memory-snapshots', item.hash + '.md');
+  assert.match(readFileSync(snapshot, 'utf8'), /project formatter/);
+  assert.deepEqual(readdirSync(cwd), ['AGENTS.md']);
 });
 
 test('custom target configuration survives persistence and supports an unchanged retry', async (t) => {

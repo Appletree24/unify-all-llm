@@ -1,3 +1,4 @@
+import { projectStateDir } from '../dist/core/project-state.js';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -29,7 +30,7 @@ function record(cwd, id, question, parentTurnId) {
 test('capture costs no model call; review uses a private channel and published cases survive deleted runs', async t => {
   const cwd = workspace(t);
   record(cwd, 'a', 'Deduplicate charges.'); record(cwd, 'b', 'CORRECTION-ONLY', 'a');
-  assert.equal(existsSync(join(cwd, '.unify', 'bench')), false);
+  assert.equal(existsSync(join(projectStateDir(cwd), 'bench')), false);
   const { id } = capture(cwd, 'a', 'call');
   assert.equal(id, capture(cwd, 'a', 'call').id);
   assert.throws(() => capture(cwd, 'a', 'unrelated'));
@@ -46,7 +47,7 @@ test('capture costs no model call; review uses a private channel and published c
   assert.match(prompts[1], /WRONG-ORIGINAL/); assert.match(prompts[1], /CORRECTION-ONLY/);
   assert.equal(draft.id, caseId(item));
   const published = await publish(cwd, draft.data);
-  rmSync(join(cwd, '.unify', 'runs'), { recursive: true });
+  rmSync(join(projectStateDir(cwd), 'runs'), { recursive: true });
   const solver = (id, solution) => model(id, req => {
     assert.doesNotMatch(req.prompt, /241|CORRECTION|WRONG-ORIGINAL|reduce|具有相同/);
     assert.deepEqual(readdirSync(req.cwd), []); dirs.push(req.cwd);
@@ -194,7 +195,7 @@ test('text examples can be listed offline and opened as ordinary editable drafts
   assert.ok(first.includes(drafts[0].id));
   assert.equal(drafts[0].title, '发布会后纪要');
   assert.deepEqual(cases, []);
-  assert.equal(existsSync(join(cwd, '.unify', 'runs')), false);
+  assert.equal(existsSync(join(projectStateDir(cwd), 'runs')), false);
 });
 
 test('authored open-ended tasks retain the original format and pass only when every criterion passes', async t => {
@@ -322,7 +323,7 @@ test('rework discovery selects the original answer before advisor revision and g
   run.advisor = { status: 'revised', claim: '已确认', reason: '待复核', finding: '仍待审批', evidence: ['原文'] };
   saveRun(cwd, run);
   assert.equal(recentRework(cwd)[0].call, original.runId);
-  assert.equal(existsSync(join(cwd, '.unify', 'bench')), false);
+  assert.equal(existsSync(join(projectStateDir(cwd), 'bench')), false);
   const annotated = capture(cwd, 'b', 'call', '', { kind: '改写', comment: '用户改写了答复' });
   const picks = recentRework(cwd);
   assert.deepEqual(picks.map(p => p.turn), ['b', 'a', 'c']);
@@ -381,7 +382,7 @@ test('guided drafts separate later conditions from evidence and keep independent
   assert.deepEqual(study.attempts.map(a => a.status), ['fail', 'fail']);
   assert.equal(new Set(seen).size, 2);
   assert.deepEqual(readStudy(cwd, scenario.id).attempts, []);
-  assert.equal(existsSync(join(cwd, '.unify', 'bench', 'results')), false);
+  assert.equal(existsSync(join(projectStateDir(cwd), 'bench', 'results')), false);
   interpretAttempt(cwd, draft.id, study.attempts[0].id, '同类错误');
   const updated = structuredClone(draft.data);
   updated.task.title += ' v2';

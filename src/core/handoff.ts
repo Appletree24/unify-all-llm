@@ -1,6 +1,7 @@
+import { projectStateDir } from './project-state.js';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { atomicWrite } from './atomic-write.js';
 import { runOne } from './orchestrator.js';
 import { readSessionRuns, runningStatus } from './sessions.js';
@@ -9,7 +10,7 @@ import type { ModelTarget } from './types.js';
 
 export function handoffPath(cwd: string, id: string) {
   if (!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) throw new Error('无效的交接单 ID');
-  return join(cwd, '.unify', 'handoffs', id + '.md');
+  return join(projectStateDir(cwd), 'handoffs', id + '.md');
 }
 
 export function readHandoff(cwd: string, id: string): HistoryEntry {
@@ -54,8 +55,8 @@ export async function createHandoff(cwd: string, session: string, target: ModelT
   await summarize();
   signal.throwIfAborted();
   const id = randomUUID();
-  mkdirSync(join(cwd, '.unify', 'handoffs'), { recursive: true });
   const path = handoffPath(cwd, id);
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   atomicWrite(path, '# 会话交接单\n\n来源会话 ' + session + '\n\n' + notes + '\n');
   return { id, path };
 }

@@ -213,6 +213,7 @@ export function SettingsPage({ ws, onChange, notify, initialGraph }: { ws: Works
   if (!info) return <div className="page page-enter"><div className="pending"><Spinner />读取设置…</div></div>;
   const cfg = info.merged;
   const providers = cfg.providers;
+  const harnesses = ws.targets.filter(t => t.id === t.provider && t.supportsApprovals);
   const label = (id: string) => ws.targets.find((t) => t.id === id)?.label ?? id;
 
   return (
@@ -233,6 +234,16 @@ export function SettingsPage({ ws, onChange, notify, initialGraph }: { ws: Works
       <Section title="官方 API">
         {info.apis.map((api) => <ApiRow cwd={ws.cwd} key={api.id} api={api} notify={notify} onSaved={(next) => { onChange(next); void load(); }} />)}
       </Section>
+
+      {harnesses.length > 0 && <Section title="Harness 工具授权">
+        <p className="hint">按 Harness 设置，适用于所有项目及其模型别名。模型提问仍由你回答。</p>
+        {harnesses.map(t => <Row key={t.id} label={t.label}>
+          <select aria-label={t.label + ' 工具授权'} value={cfg.harnessApprovals?.[t.id] ?? 'ask'}
+            onChange={e => void save('harnessApprovals', e.target.value === 'auto' ? 'auto' : undefined, t.id)}>
+            <option value="ask">逐次确认</option><option value="auto">自动批准</option>
+          </select>
+        </Row>)}
+      </Section>}
 
       <Section title="模型与思考强度">
         <Row label="回答模型">

@@ -1,3 +1,4 @@
+import { projectStateDir } from '../core/project-state.js';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -228,7 +229,7 @@ export function canReceiveUserMemory(target: ModelTarget, config: Config): boole
 }
 
 function projectSnapshotDir(cwd: string): string {
-  return join(cwd, '.unify', 'memory-snapshots');
+  return join(projectStateDir(cwd), 'memory-snapshots');
 }
 
 function userSnapshotDir(home = homedir()): string {
@@ -237,7 +238,7 @@ function userSnapshotDir(home = homedir()): string {
 
 /**
  * Persist snapshot blobs with strict privacy isolation:
- * project items stay in `<cwd>/.unify/memory-snapshots/`,
+ * project items stay in the project’s private state directory,
  * user items stay ONLY in `<home>/.unify/memory-snapshots/`.
  */
 export function saveMemorySnapshots(cwd: string, resolved: ResolvedSharedMemory, home = homedir()): void {
@@ -256,6 +257,10 @@ export function loadMemoryBlob(cwd: string, item: MemorySnapshotItem, home = hom
   const dir = item.scope === 'user' ? userSnapshotDir(home) : projectSnapshotDir(cwd);
   const file = join(dir, `${item.hash}.md`);
   if (!existsSync(file)) {
+    if (item.scope === 'project' && /^[a-f0-9]{16}$/.test(item.hash) && existsSync(home) && realpathSync(cwd) === realpathSync(home)) {
+      const legacy = join(userSnapshotDir(home), `${item.hash}.md`);
+      if (existsSync(legacy)) return readFileSync(legacy, 'utf8');
+    }
     throw new Error(`找不到记忆快照 ${item.logicalPath}（${item.hash}），可能已被清理，无法精确重放`);
   }
   return readFileSync(file, 'utf8');

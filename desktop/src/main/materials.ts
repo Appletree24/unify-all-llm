@@ -1,9 +1,10 @@
+import { projectStateDir } from '../../../src/core/project-state.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, extname, join, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { Material, MaterialSelection, StagedMaterial } from '../shared/api.js';
@@ -123,21 +124,33 @@ export function clearMaterials() {
   stagingDir = undefined;
 }
 
+/** Older journals recorded workspace-relative paths. Their originals are imported with the runs. */
+export function savedMaterialPath(cwd: string, file: string): string {
+  const root = join(realpathSync(projectStateDir(cwd)), 'materials');
+  const ref = isAbsolute(file) ? relative(root, file).split(sep).join('/') : file.replace(/^\.unify\/materials\//, '');
+  const parts = /^([a-f0-9]{64})\/([^/\\]+)$/.exec(ref);
+  if (!parts || parts[2] === '.' || parts[2] === '..') throw new Error('找不到材料');
+  const path = join(root, parts[1], parts[2]);
+  if (realpathSync(path) !== path) throw new Error('材料目录已更改');
+  return path;
+}
+
 export function commitMaterials(cwd: string, selections: MaterialSelection[]): Material[] {
   if (selections.length > 12) throw new Error('每轮最多添加 12 份材料');
   return selections.map(({ id, note }) => {
     const entry = staged.get(id);
     if (!entry || entry.cwd !== cwd) throw new Error('材料已失效，请重新添加');
     const { id: _id, ...item } = entry.item;
-    const relative = ['.unify', 'materials', entry.hash, item.name].join('/');
-    const dest = resolve(cwd, relative);
-    mkdirSync(dirname(dest), { recursive: true });
-    if (!realpathSync(dirname(dest)).startsWith(realpathSync(cwd) + sep)) throw new Error('材料目录越出当前项目');
+    const state = projectStateDir(cwd);
+    mkdirSync(state, { recursive: true, mode: 0o700 });
+    const dest = join(realpathSync(state), 'materials', entry.hash, item.name);
+    mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
+    if (realpathSync(dirname(dest)) !== dirname(dest)) throw new Error('材料目录已更改');
     if (!existsSync(dest)) {
       const temp = dest + '.' + randomUUID() + '.tmp';
       try { copyFileSync(entry.temp, temp); renameSync(temp, dest); }
       finally { rmSync(temp, { force: true }); }
     }
-    return { ...item, file: relative, note: note.trim() };
+    return { ...item, file: savedMaterialPath(cwd, dest), note: note.trim() };
   });
 }

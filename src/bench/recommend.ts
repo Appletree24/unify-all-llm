@@ -1,3 +1,4 @@
+import { projectStateDir } from '../core/project-state.js';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -13,7 +14,7 @@ import type { BenchResult } from './workflow.js';
 
 const sampleSchema = z.object({ caseId: z.string(), setup: z.string(), status: z.enum(['pass', 'fail', 'error']), durationMs: z.number().nonnegative() });
 const batchSchema = z.array(sampleSchema);
-const directory = (cwd: string) => join(cwd, '.unify', 'bench', 'results');
+const directory = (cwd: string) => join(projectStateDir(cwd), 'bench', 'results');
 const setupKey = (t: ModelTarget) => createHash('sha256').update(JSON.stringify([t.id, t.adapter.id, t.model,
   t.reasoningEffort, t.adapter.configuration])).digest('hex');
 
@@ -21,7 +22,7 @@ export function recordBenchResults(cwd: string, rows: BenchResult[], targets: Mo
   const setups = new Map(targets.map(t => [t.id, setupKey(t)]));
   const data = rows.map(r => ({ caseId: r.caseId, setup: setups.get(r.target), status: r.status, durationMs: r.durationMs }));
   const dir = directory(cwd);
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
   atomicWrite(join(dir, newRunId() + '.json'), JSON.stringify(data));
 }
 

@@ -2,6 +2,7 @@ import { openJsonl, probeVersion } from '../core/proc.js';
 import type { InteractionOption, InteractionQuestion, ProviderAdapter, ProviderEvent, RunRequest } from '../core/types.js';
 import { readAntigravityQuota } from '../quota/antigravity.js';
 import type { BinaryTarget } from './codex.js';
+import { answerClaudeQuestion } from './claude.js';
 import { formatToolDetail, runAcp } from './acp.js';
 
 const DEFAULT_AGY_BIN: BinaryTarget = { cmd: 'agy' };
@@ -17,6 +18,11 @@ async function handleAgyInteraction(
   if (ev.type === 'control_request' && ev.request_id !== undefined) {
     const inner = ev.request ?? {};
     const toolName = String(inner.tool_name ?? inner.name ?? 'tool');
+    if (toolName === 'AskUserQuestion') {
+      const response = await answerClaudeQuestion('Antigravity', inner.input ?? {}, interact);
+      send({ type: 'control_response', response: { subtype: 'success', request_id: ev.request_id, response } });
+      return true;
+    }
     const detail = inner.input ? JSON.stringify(inner.input, null, 2).slice(0, 1200) : undefined;
     const res = await interact({
       kind: 'approval',
@@ -50,6 +56,7 @@ async function handleAgyInteraction(
           id: String(o.id ?? o.value ?? o.label ?? ''),
           label: String(o.label ?? o.id ?? ''),
           tone: o.tone,
+          kind: o.kind,
         }))
       : [
           { id: 'approve', label: '允许', tone: 'primary' },
@@ -208,6 +215,7 @@ async function* runAntigravityHeadless(req: RunRequest, bin: BinaryTarget): Asyn
 export function createAntigravityAdapter(bin: BinaryTarget = DEFAULT_AGY_BIN): ProviderAdapter {
   return {
     id: 'gemini-pro',
+    supportsApprovals: true,
     nativeConversation: true,
     label: 'Gemini Pro',
     defaultModel: 'gemini-4-neon-medium',

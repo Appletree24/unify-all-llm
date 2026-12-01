@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, dirname, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
@@ -46,6 +46,37 @@ async function invoke(args, opts, onOutput) {
   const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
   return { code, stdout, stderr };
 }
+
+test('ask and continue share private history across directory aliases and leave the workspace clean', async t => {
+  const { env } = environment(t);
+  delete env.UNIFY_PROJECTS_DIR;
+  const fixture = { type: 'command', command: process.execPath, args: ['-e', 'process.stdin.resume(); console.log("saved answer")'] };
+  writeFileSync(join(env.HOME, '.unify', 'config.json'), JSON.stringify({ providers: ['fixture'], custom: { fixture } }));
+  const cwd = join(workspace(t), 'repo'), other = join(workspace(t), 'repo');
+  mkdirSync(cwd); mkdirSync(other);
+  writeFileSync(join(cwd, 'AGENTS.md'), 'Run tests before submitting.');
+  const alias = join(workspace(t), 'alias');
+  symlinkSync(cwd, alias, 'junction');
+  const ask = await invoke(['ask', 'first question', '--no-synth'], { cwd, env });
+  assert.equal(ask.code, 0, ask.stderr);
+  const next = await invoke(['ask', '-c', 'follow up', '--no-synth'], { cwd: alias, env });
+  assert.equal(next.code, 0, next.stderr);
+  const projects = join(env.HOME, '.unify', 'projects');
+  const [key] = readdirSync(projects);
+  const runs = join(projects, key, 'runs');
+  const ids = readdirSync(runs).sort();
+  assert.equal(ids.length, 2);
+  assert.ok(ask.stdout.includes(join(runs, ids[0])));
+  const latest = JSON.parse(readFileSync(join(runs, ids[1], 'run.json')));
+  assert.equal(latest.parentTurnId, ids[0]);
+  assert.equal(latest.input.history[0].answer, 'saved answer');
+  assert.equal(readFileSync(join(runs, ids[0], 'answer-fixture.md'), 'utf8').trim(), 'saved answer');
+  assert.deepEqual(readdirSync(cwd), ['AGENTS.md']);
+  const list = await invoke(['list'], { cwd: other, env });
+  assert.equal(list.code, 0, list.stderr);
+  assert.ok(!list.stdout.includes(ids[0]));
+  assert.deepEqual(readdirSync(other), []);
+});
 
 test('CLI opts into automatic routing through the existing ask command', async (t) => {
   const opts = environment(t);
@@ -124,6 +155,44 @@ test('CLI advisor verifies supplied logs before revising and show restores the f
   assert.match(shown.stdout, /更正：这次没有重试/);
   assert.match(shown.stdout, /顾问复核 · 首答已修订 · judge/);
   assert.match(shown.stdout, /timeout attempt=1 retries=0/);
+});
+
+test('headless CLI uses the configured harness policy for an alias and only answers explicit tool approvals', async t => {
+  const opts = environment(t);
+  const script = join(opts.cwd, 'permission-fixture.mjs');
+  writeFileSync(script, `
+import { createInterface } from 'node:readline';
+const lines = createInterface({ input: process.stdin });
+const requests = [
+  { kind: 'approval', title: 'Read', options: [{ id: 'skip', label: 'Skip' }, { id: 'allow', label: 'Allow' }] },
+  { kind: 'approval', title: 'Change policy', options: [{ id: 'custom', label: 'Always', kind: 'allow_always' }] },
+  { kind: 'approval', title: 'Choose', options: [{ id: 'unknown', label: 'Custom', tone: 'primary' }] },
+  { kind: 'input', title: 'Enter a name' },
+];
+const replies = [];
+let i = 0;
+for await (const line of lines) {
+  if (i) {
+    if (!line.startsWith('{"optionId"') && !line.startsWith('{"cancelled"')) continue;
+    replies.push(JSON.parse(line));
+  }
+  if (i === requests.length) { console.log(JSON.stringify(replies)); break; }
+  console.log('__UNIFY_INTERACT__:' + JSON.stringify(requests[i++]));
+}
+process.stdin.destroy();
+`);
+  writeFileSync(join(opts.env.HOME, '.unify', 'config.json'), JSON.stringify({
+    custom: { local: { type: 'command', command: process.execPath, args: [script], interactive: true } },
+    harnessApprovals: { local: 'auto' },
+  }));
+  writeFileSync(join(opts.cwd, 'unify.config.json'), JSON.stringify({
+    targets: { alias: { provider: 'local' } }, providers: ['alias'],
+  }));
+  const result = await invoke(['ask', '--no-synth', '--json', 'hello'], opts);
+  assert.equal(result.code, 0, result.stderr || result.stdout);
+  assert.deepEqual(JSON.parse(loadRun(opts.cwd).results[0].text), [
+    { optionId: 'allow' }, { cancelled: true }, { cancelled: true }, { cancelled: true },
+  ]);
 });
 
 test('CLI answer policy selects a compatible model and sends the requested HTTP effort', async t => {
